@@ -1,6 +1,31 @@
+import logging
+
 import openai
 from django.conf import settings
 from typing import Dict, Any, Optional
+
+logger = logging.getLogger(__name__)
+
+SYSTEM_PROMPT = (
+    "You are a professional nutritionist and fitness expert. Create detailed, personalized weight loss plans "
+    "based on user data. Always format your response as HTML with proper styling for better presentation."
+)
+
+# Shown above a report written by the backup model.
+BACKUP_NOTE = (
+    '<p style="background: #fff3cd; color: #856404; padding: 10px; border-radius: 8px;">'
+    '<strong>Short backup report.</strong> Our main AI was busy, so a smaller one wrote this. '
+    'It can make mistakes, so check it before you follow it.</p>\n'
+)
+
+NOTHING_ENTERED = {'', 'none', 'no', 'n/a', 'na', 'nil'}
+
+
+def has_no_medical_limits(profile_data: Dict[str, Any]) -> bool:
+    """True only when the user entered no health condition and no allergy."""
+    texts = (profile_data.get('food_allergies'), profile_data.get('other_health_problems'))
+    return not profile_data.get('health_problems') and all(
+        str(text or '').strip().lower().rstrip('.') in NOTHING_ENTERED for text in texts)
 
 
 class AIPlan:
@@ -11,11 +36,14 @@ class AIPlan:
     def __init__(self):
         """Initialize the AI service with OpenAI API key and base URL"""
         self.client = openai.OpenAI(
-            api_key=settings.OPENAI_API_KEY,
-            base_url=settings.OPENAI_BASE_URL
+            api_key=settings.OPENAI_API_KEY or "not-configured",
+            base_url=settings.OPENAI_BASE_URL,
+            timeout=120,
+            # A busy model is covered by the backup; retrying only uses up the daily quota.
+            max_retries=0,
         )
 
-    def generate_plan(self, profile_data: Dict[str, Any]) -> str:
+    def generate_plan(self, profile_data: Dict[str, Any]) -> Optional[str]:
         """
         Generate a personalized plan based on user profile data and target goal
 
@@ -23,66 +51,53 @@ class AIPlan:
             profile_data: Dictionary containing user profile information
 
         Returns:
-            HTML formatted plan
+            The plan as HTML, or None if no model could produce one. Details of a
+            failure go to the server log only.
         """
+        messages = [{"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": self._create_prompt(profile_data)}]
+        plan = self._ask(settings.OPENAI_MODEL, messages, reasoning={"enabled": False}, temperature=0.7)
+        if plan:
+            return plan
+
+        # The backup is a very small model. Its advice cannot be trusted around illness
+        # or allergies, so those users keep their old report until the main model answers.
+        if not settings.OPENAI_BACKUP_MODEL or not has_no_medical_limits(profile_data):
+            return None
+        messages = [{"role": "user", "content": self._create_backup_prompt(profile_data)}]
+        plan = self._ask(settings.OPENAI_BACKUP_MODEL, messages, reasoning={"effort": "low"}, temperature=0.3)
+        return BACKUP_NOTE + plan if plan else None
+
+    def _ask(self, model, messages, reasoning, temperature) -> Optional[str]:
+        """One request to one model. None if it fails or returns nothing."""
         try:
-            # Prepare the prompt with user data
-            prompt = self._create_prompt(profile_data)
-
-            # Call OpenAI API
             response = self.client.chat.completions.create(
-                model=settings.OPENAI_MODEL,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "You are a professional nutritionist and fitness expert. Create detailed, personalized weight loss plans based on user data. Always format your response as HTML with proper styling for better presentation."
-                    },
-                    {
-                        "role": "user",
-                        "content": prompt
-                    }
-                ],
+                model=model,
+                messages=messages,
                 max_tokens=16000,
-                temperature=0.7
+                temperature=temperature,
+                # On OpenRouter, reasoning models otherwise spend most of max_tokens
+                # "thinking": minutes of waiting and a report cut off half way.
+                extra_body={"reasoning": reasoning} if "openrouter.ai" in settings.OPENAI_BASE_URL else None,
             )
+            content = response.choices[0].message.content or ""
+            return content.replace("```html", "").replace("```", "").strip() or None
+        except Exception:
+            logger.exception("AI plan generation failed with %s", model)
+            return None
 
-            # print(f"OpenAI Response: {response}")
-
-            return response.choices[0].message.content.replace("```html", "").replace("```", "")
-
-        except Exception as e:
-            error_message = str(e)
-            if "401" in error_message or "User not found" in error_message:
-                return f"""
-                <div style="padding: 20px; background-color: #fff3cd; border: 1px solid #ffeaa7; border-radius: 8px; color: #856404;">
-                    <h3>⚠️ API Configuration Issue</h3>
-                    <p><strong>OpenRouter API Key Issue:</strong> The API key is invalid or expired.</p>
-                    <p><strong>To fix this:</strong></p>
-                    <ol>
-                        <li>Go to <a href="https://openrouter.ai/" target="_blank">OpenRouter.ai</a></li>
-                        <li>Sign up or log in to your account</li>
-                        <li>Generate a new API key</li>
-                        <li>Update the OPENAI_API_KEY in your settings.py file</li>
-                    </ol>
-                    <p><strong>Current Configuration:</strong></p>
-                    <ul>
-                        <li>Server URL: {settings.OPENAI_BASE_URL}</li>
-                        <li>Model: {settings.OPENAI_MODEL}</li>
-                        <li>Error: {error_message}</li>
-                    </ul>
-                    <p><em>Alternatively, you can set the OPENAI_API_KEY environment variable with your valid API key.</em></p>
-                </div>
-                """
-            else:
-                return f"""
-                <div style="padding: 20px; background-color: #fee; border: 1px solid #fcc; border-radius: 8px; color: #c33;">
-                    <h3>Error Generating Plan</h3>
-                    <p>Unable to generate plan at this time. Please check your OpenAI configuration.</p>
-                    <p><strong>Server URL:</strong> {settings.OPENAI_BASE_URL}</p>
-                    <p><strong>Model:</strong> {settings.OPENAI_MODEL}</p>
-                    <p><strong>Error:</strong> {error_message}</p>
-                </div>
-                """
+    def _create_backup_prompt(self, profile_data: Dict[str, Any]) -> str:
+        """Short on purpose: the small backup model returns nothing to the full request."""
+        gender = {'M': 'male', 'F': 'female'}.get(profile_data.get('gender'), 'not specified')
+        goal = str(profile_data.get('goal') or 'improve_fitness').replace('_', ' ')
+        return (
+            "Write a short health plan as simple HTML (headings and lists only, under 400 words).\n"
+            f"Person: age {profile_data.get('age')}, {gender}, {profile_data.get('height')} cm, "
+            f"{profile_data.get('current_weight')} kg, target weight {profile_data.get('target_weight') or 'not set'} kg, "
+            f"goal: {goal}, exercises at: {profile_data.get('exercise_place') or 'any place'}.\n"
+            "Give: a day of meals, 3 days of exercise, sleep and water advice. "
+            "Answer directly without long deliberation."
+        )
 
     def _create_prompt(self, profile_data: Dict[str, Any]) -> str:
         """

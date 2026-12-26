@@ -7,8 +7,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" />
-  <img src="https://img.shields.io/badge/Django-4.2%2B-092E20?style=flat-square&logo=django&logoColor=white" />
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" />
+  <img src="https://img.shields.io/badge/Django-5.2%20LTS-092E20?style=flat-square&logo=django&logoColor=white" />
   <img src="https://img.shields.io/badge/PyTorch-2.0%2B-EE4C2C?style=flat-square&logo=pytorch&logoColor=white" />
   <img src="https://img.shields.io/badge/OpenRouter-AI-6C63FF?style=flat-square&logo=openai&logoColor=white" />
   <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" />
@@ -29,7 +29,7 @@
   - [Food Calorie Recognition (ML)](#food-calorie-recognition-ml)
   - [Daily Activity Logging](#daily-activity-logging)
   - [Health Tips & Doctors](#health-tips--doctors)
-  - [Password Reset via OTP](#password-reset-via-otp)
+  - [Password Reset](#password-reset)
 - [Data Models](#data-models)
 - [Getting Started](#getting-started)
   - [Prerequisites](#prerequisites)
@@ -61,14 +61,14 @@ Whether you're trying to lose weight, build muscle, or simply improve your lifes
 | 🔐 **Authentication** | Secure registration, login, and logout with session management |
 | 👤 **Health Profile** | Detailed user profile: age, height, weight, gender, fitness goals, activity level, food allergies, and health conditions |
 | 📊 **BMI Calculation** | Automatic BMI computation from height and current weight |
-| 🤖 **AI Health Plan** | Personalized weekly/monthly plan (meal & exercise) generated via OpenRouter LLM (GPT-class models) |
+| 🤖 **AI Health Plan** | Personalized weekly/monthly plan (meal & exercise) generated via an OpenRouter model (set `OPENAI_MODEL`; default Google Gemma 4 31B, free; `OPENAI_BACKUP_MODEL`, LiquidAI LFM3, is tried if it fails, only for users with no health conditions or allergies) |
 | 📅 **Goal Timeline** | Estimated weeks/months to reach target weight using safe calorie deficit/surplus math |
 | 🍽️ **Food Calorie Recognition** | Upload a food photo → ML model (EfficientNet-B0) identifies the dish and estimates calories based on entered weight |
 | 📝 **Daily Logging** | Log daily calorie intake, sleep hours, and exercise minutes |
 | 📈 **Progress Dashboard** | Interactive charts showing calorie, sleep, and exercise trends over time |
 | 💡 **Health Tips** | Curated tip articles categorized by fitness, nutrition, exercise, recovery, and lifestyle |
 | 🩺 **Doctor Directory** | Browse healthcare professionals with contact details |
-| 📧 **Password Reset** | OTP-based forgot password flow via Gmail SMTP |
+| 📧 **Email Verification & Password Reset** | Health reports unlock after verifying your email; single-use reset links |
 | 📄 **Plan Download** | Export your AI-generated health plan as a file |
 
 ---
@@ -77,12 +77,12 @@ Whether you're trying to lose weight, build muscle, or simply improve your lifes
 
 | Layer | Technology |
 |---|---|
-| **Backend Framework** | Django 4.2+ |
+| **Backend Framework** | Django 5.2 LTS |
 | **Database** | SQLite (default), easily swappable to PostgreSQL |
-| **AI / LLM** | OpenRouter API (OpenAI-compatible) — GPT-class model |
+| **AI / LLM** | OpenRouter API (OpenAI-compatible) — `OPENAI_MODEL` |
 | **Computer Vision** | PyTorch 2.0+, TorchVision, EfficientNet-B0 |
 | **Image Processing** | Pillow |
-| **Email** | Django SMTP via Gmail |
+| **Email** | Brevo API (django-anymail) |
 | **Frontend** | Django Templates, HTML5, CSS3, JavaScript |
 | **Admin** | Django Admin Panel |
 
@@ -96,20 +96,21 @@ Smart-Health-Companion-with-food-calorie-/
     └── smart_health_companion/          # Django project root
         ├── manage.py
         ├── requirements.txt
-        ├── db.sqlite3                   # SQLite database
+        ├── .env.example                 # Copy to .env and fill in
+        ├── db.sqlite3                   # SQLite database (local only, not in git)
         ├── smart_health_companion/      # Django settings & URLs
         │   ├── settings.py
         │   ├── urls.py
         │   └── wsgi.py
         └── mainapp/                     # Core application
-            ├── models.py                # DB models: Profile, DailyLog, Tip, Doctor, PasswordResetOTP
+            ├── models.py                # DB models: Profile, DailyLog, Tip, Doctor, VerifiedEmail
             ├── views.py                 # All view logic (~664 lines)
             ├── forms.py                 # Django forms
             ├── urls.py                  # URL routing
             ├── ai_service.py            # OpenRouter / LLM integration
             ├── food_calories.py         # Calorie lookup table (16 dishes)
             ├── apps.py                  # App config + ML model loader
-            ├── utils.py                 # OTP email helper
+            ├── ratelimit.py                 # Login lockout and request limits
             ├── admin.py                 # Django admin registration
             ├── ml_models/
             │   └── food_model.pt        # Trained EfficientNet-B0 checkpoint (~16 MB)
@@ -123,7 +124,9 @@ Smart-Health-Companion-with-food-calorie-/
                 ├── login.html
                 ├── register.html
                 ├── forgot_password.html
-                ├── verify_otp.html
+                ├── reset_password.html
+                ├── verify_email.html
+                ├── confirm_email.html
                 └── about.html
 ```
 
@@ -133,7 +136,7 @@ Smart-Health-Companion-with-food-calorie-/
 
 ### User Onboarding & Profile
 
-1. A new visitor **registers** an account (username, email, password).
+1. A new visitor **registers** (username, email, password) and can log in straight away. Generating a health report needs a verified email.
 2. After logging in they are directed to **Complete Profile** where they fill in:
    - Personal stats: age, height, current weight, target weight, gender
    - Fitness goal: *Lose Weight / Maintain / Build Muscle / Both / Improve Fitness*
@@ -195,12 +198,25 @@ The app ships with a custom-trained **EfficientNet-B0** model (`food_model.pt`, 
   - Paginated list view with images
 - **Doctors** are likewise admin-managed entries containing name, specialty, contact info, bio, and photo.
 
-### Password Reset via OTP
+### Email Verification
 
-1. User visits `/forgot-password/` and enters their email.
-2. A 6-digit OTP is generated and sent to the email via Gmail SMTP.
-3. OTP expires in **5 minutes**.
-4. User verifies the OTP at `/verify-otp/<user_id>/` and resets their password.
+1. A link is emailed at sign-up. It works once, expires after 1 hour, and asks for the account password.
+2. Until then the account works, but no health report is generated.
+3. `/verify-email/` sends the link again, or adds or changes the address (password required).
+4. Only one account can hold an address as verified. Completing a password reset also verifies it.
+
+### Password Reset
+
+1. The user enters their email at `/forgot-password/`. The reply reads the same, and takes the same time, whether or not an account exists.
+2. A signed reset link is emailed. It works once and expires after 1 hour.
+3. Asking again does not cancel earlier links, so a stranger cannot block the owner.
+4. Admin and staff accounts cannot be reset by email. Use `python manage.py changepassword <username>`.
+
+### Login Protection
+
+- 5 wrong passwords from one address lock that account for that address for 15 minutes.
+- 30 wrong passwords for one account from anywhere lock it for up to an hour, except from addresses
+  that signed in to it in the last 30 days. Resetting the password lifts the lock.
 
 ---
 
@@ -211,7 +227,7 @@ Profile          — One-to-one with Django User; stores all health & goal data
 DailyLog         — Per-user per-date record of calories, sleep, and exercise
 Tip              — Health tip article with category, slug, image, and publish flag
 Doctor           — Healthcare professional directory entry
-PasswordResetOTP — Short-lived OTP token for email-based password reset
+VerifiedEmail    — The email address an account has proved it controls
 ```
 
 ---
@@ -220,10 +236,10 @@ PasswordResetOTP — Short-lived OTP token for email-based password reset
 
 ### Prerequisites
 
-- Python **3.10+**
+- Python **3.11+**
 - pip
 - Git
-- A Gmail account (for OTP emails) — or any SMTP provider
+- A [Brevo](https://www.brevo.com/) account with an API key and a verified sender (for verification and reset emails)
 - An [OpenRouter](https://openrouter.ai/) API key (free tier available)
 
 ### Installation
@@ -247,38 +263,51 @@ pip install -r requirements.txt
 
 ### Environment Configuration
 
-Open `smart_health_companion/settings.py` and update the following sections, or set them as environment variables:
+Secrets are read from environment variables, or from a `.env` file next to `manage.py`.
+Copy the example and fill it in:
 
-```python
-# AI Plan Generation — get a free key at https://openrouter.ai/
-OPENAI_API_KEY  = "your-openrouter-api-key"
-OPENAI_BASE_URL = "https://openrouter.ai/api/v1"
-OPENAI_MODEL    = "openai/gpt-4o-mini"   # or any supported model
-
-# Email (OTP password reset)
-EMAIL_HOST_USER     = "your-gmail@gmail.com"
-EMAIL_HOST_PASSWORD = "your-app-password"   # Gmail App Password, not your account password
+```bash
+cp .env.example .env
+python -c "import secrets; print(secrets.token_urlsafe(50))"   # value for DJANGO_SECRET_KEY
 ```
 
-> **Tip:** For Gmail, generate an **App Password** under *Google Account → Security → 2-Step Verification → App Passwords*.
+`.env` is ignored by git. Never put keys or passwords in the code.
+
+> **Tip:** Put the Brevo key in `BREVO_API_KEY` and your verified sender in `EMAIL_FROM`. Turn on two-factor
+> login for the Brevo account: it can read the reset links it sends.
+> For local development set `DJANGO_DEBUG=True`. With no mail settings, verification and reset links
+> are then printed in the terminal.
 
 ### Running the Application
 
 ```bash
-# Apply database migrations
-python manage.py makemigrations
-python manage.py migrate
-
-# (Optional) Create a superuser to access the Django Admin panel
-python manage.py createsuperuser
-
-# Start the development server
+python manage.py migrate                  # create the database
+python manage.py createsuperuser          # optional: admin account
 python manage.py runserver
+python manage.py test mainapp             # security tests
 ```
 
-Open your browser and navigate to **http://127.0.0.1:8000/**
+Open **http://127.0.0.1:8000/**. The Django admin is at the address set in `DJANGO_ADMIN_URL`.
 
-Django Admin is available at **http://127.0.0.1:8000/admin/**
+### Roles
+
+| Role | Can do |
+|---|---|
+| Visitor | Public pages |
+| User | Their own profile, logs, plan and food scans |
+| Content editor (staff account in the *Content editors* group) | Manage tips and doctors in the admin |
+| Superuser | Everything |
+
+### Deploying
+
+- Keep `DJANGO_DEBUG=False`, and set `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS` (real host names) and `DJANGO_ADMIN_URL`.
+- Set `DJANGO_TRUSTED_PROXY_COUNT`: usually `1` on hosting platforms, `0` without a proxy.
+- Set `BREVO_API_KEY` and `EMAIL_FROM` (required). Authenticate your own domain in Brevo so mail is not marked as spam.
+- Django does not serve static or uploaded files with debug off. Run `python manage.py collectstatic`
+  and serve `staticfiles/` and `media/` from the web server (or add WhiteNoise for static files).
+- Limit request bodies to about 12 MB at the web server.
+- Start with a fresh database; do not upload a development `db.sqlite3`.
+- Run `python manage.py check --deploy` on the server.
 
 ---
 
@@ -300,8 +329,10 @@ Django Admin is available at **http://127.0.0.1:8000/admin/**
 | `/download-plan/` | `download_plan_view` | Download AI health plan |
 | `/food-calorie/` | `food_calorie_view` | Upload food photo for calorie estimate (AJAX) |
 | `/food-calorie/save/` | `food_calorie_save_view` | Save AI-estimated calories to log (AJAX) |
-| `/forgot-password/` | `forgot_password_view` | Request password reset OTP |
-| `/verify-otp/<user_id>/` | `verify_otp_view` | OTP verification & password reset |
+| `/forgot-password/` | `ForgotPasswordView` | Request a reset link |
+| `/reset-password/<uid>/<token>/` | `ResetPasswordView` | Set a new password |
+| `/verify-email/` | `verify_email_view` | Verification status; resend or change the address |
+| `/verify-email/<uid>/<token>/` | `confirm_email_view` | Verify an email address |
 
 ---
 

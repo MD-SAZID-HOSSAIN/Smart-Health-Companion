@@ -1,6 +1,10 @@
-Django>=4.2.0
-openai>=1.0.0
-Pillow>=10.0.0
-torch>=2.0.0
-torchvision>=0.15.0
-
+# Pinned to the versions the tests passed with. Check now and then: pip-audit -r requirements.txt
+# Django 5.2 is the long-term support release.
+Django==5.2.20
+Pillow==13.0.0
+openai==3.76.1
+torch==2.16.0
+torchvision==0.29.2
+nh3==0.3.8
+python-dotenv==1.2.5
+django-anymail==15.3

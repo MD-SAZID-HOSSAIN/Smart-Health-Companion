@@ -27,6 +27,9 @@
             <h2>Welcome Back</h2>
             <p class="auth-subtext">Sign in to access your personalized health dashboard.</p>
 
+            {% for message in messages %}
+                <div class="alert {% if message.tags == 'success' %}alert-success{% else %}alert-error{% endif %}">{{ message }}</div>
+            {% endfor %}
             {% if success_message %}
                 <div class="alert alert-success">{{ success_message }}</div>
             {% endif %}

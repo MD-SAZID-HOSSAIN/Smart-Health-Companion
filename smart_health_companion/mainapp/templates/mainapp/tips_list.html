@@ -88,7 +88,7 @@
             <div class="site-auth-buttons">
                 {% if request.user.is_authenticated %}
                     <a href="{% url 'dashboard' %}" class="btn btn-outline">Dashboard</a>
-                    <a href="{% url 'logout' %}" class="btn btn-primary">Logout</a>
+                    <form method="post" action="{% url 'logout' %}" style="display:inline; margin:0;">{% csrf_token %}<button type="submit" class="btn btn-primary">Logout</button></form>
                 {% else %}
                     <a href="{% url 'login' %}" class="btn btn-outline">Login</a>
                     <a href="{% url 'register' %}" class="btn btn-primary">Sign Up</a>
@@ -136,7 +136,7 @@
                         </div>
                         {% if tip.content|wordcount > 30 %}
                         <div class="card-actions">
-                            <button class="read-more-btn" onclick="toggleContent(this)">
+                            <button class="read-more-btn">
                                 <span class="read-more-text">Read More</span>
                                 <i class="fa fa-chevron-down"></i>
                             </button>
@@ -196,7 +196,7 @@
     </footer>
 
     <script src="{% static 'js/particles.js' %}"></script>
-    <script>
+    <script nonce="{{ request.csp_nonce }}">
         if (window.createRisingParticles) {
             createRisingParticles(document.getElementById('footerParticles'), document.querySelector('.site-footer'), {
                 maxCount: 50,
@@ -255,6 +255,10 @@
 
             applyFilters();
         })();
+
+        document.querySelectorAll('.read-more-btn').forEach(button => {
+            button.addEventListener('click', () => toggleContent(button));
+        });
 
         function toggleContent(button) {
             const card = button.closest('.tip-card');

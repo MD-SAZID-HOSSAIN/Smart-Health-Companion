@@ -1,5 +1,8 @@
 from django.apps import AppConfig
+from django.db.models.signals import post_migrate
 import os
+
+from .roles import create_roles
 
 # Module-level globals for the food recognition model.
 # Populated once by MainappConfig.ready().
@@ -14,6 +17,8 @@ class MainappConfig(AppConfig):
     def ready(self):
         """Load the food recognition model once at startup."""
         global food_model, food_class_names
+
+        post_migrate.connect(create_roles, sender=self)
 
         # Guard: skip if already loaded or inside management commands like migrate
         if food_model is not None:
@@ -30,7 +35,8 @@ class MainappConfig(AppConfig):
             import torch
             from torchvision import models as tv_models
 
-            checkpoint = torch.load(model_path, map_location='cpu', weights_only=False)
+            # weights_only: a swapped or tampered file cannot run code while loading.
+            checkpoint = torch.load(model_path, map_location='cpu', weights_only=True)
             class_names = checkpoint['class_names']
             num_classes = len(class_names)
 

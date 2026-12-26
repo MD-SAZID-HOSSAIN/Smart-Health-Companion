@@ -3,7 +3,7 @@
   "configurations": [
     {
       "name": "django",
-      "runtimeExecutable": "python",
+      "runtimeExecutable": "smart_health_companion/.venv/Scripts/python.exe",
       "runtimeArgs": ["smart_health_companion/manage.py", "runserver", "8000"],
       "port": 8000
     }

@@ -681,7 +681,7 @@
                     {{ request.user.first_name|default:request.user.username }}
                 </div>
                 <a href="{% url 'complete_profile' %}" class="btn btn-primary btn-sm">Update Profile</a>
-                <a href="{% url 'logout' %}" class="btn btn-outline btn-sm">Logout</a>
+                <form method="post" action="{% url 'logout' %}" style="display:inline; margin:0;">{% csrf_token %}<button type="submit" class="btn btn-outline btn-sm">Logout</button></form>
             </div>
         </nav>
     </header>
@@ -694,6 +694,13 @@
                 <p id="subtitleType">Track your progress and stay on top of your health goals</p>
             </div>
         </div>
+
+        {% if not email_verified %}
+        <div class="alert" style="background: #fff3cd; color: #856404; border: 1px solid #ffeeba; padding: 1rem; border-radius: 10px; margin-bottom: 1rem;">
+            Verify your email to generate your health report.
+            <a href="{% url 'verify_email' %}" style="font-weight: 700; color: inherit; text-decoration: underline;">Verify email</a>
+        </div>
+        {% endif %}
 
         {% if messages %}
         <div class="messages">
@@ -867,7 +874,7 @@
                         <span>0</span><span>10</span><span>20</span><span>30</span><span>40</span>
                     </div>
                     <div class="bmi-category">Category: <span class="bmi-badge">—</span><span class="bmi-category-text">—</span></div>
-                    <script>
+                    <script nonce="{{ request.csp_nonce }}">
                         (function(){
                             try {
                                 var meter = document.currentScript.parentElement;
@@ -1049,10 +1056,6 @@
             </form>
         </div>
 
-        {% if recent_logs %}
-        
-        {% endif %}
-
         <!-- Food Calorie Scanner Section -->
         <div class="card reveal" id="foodScannerCard">
             <div class="section-title" style="display:flex; justify-content:space-between; align-items:center;">
@@ -1188,7 +1191,7 @@
             }
         </style>
 
-        <script>
+        <script nonce="{{ request.csp_nonce }}">
         (function(){
             const form = document.getElementById('foodScannerForm');
             const fileInput = document.getElementById('foodImageInput');
@@ -1290,7 +1293,7 @@
                 let confColor = '#10b981', confBg = 'rgba(16,185,129,.1)';
                 if (conf < 60) { confColor = '#ef4444'; confBg = 'rgba(239,68,68,.1)'; }
                 else if (conf < 80) { confColor = '#f59e0b'; confBg = 'rgba(245,158,11,.1)'; }
-                resultConfBadge.innerHTML = '🎯 ' + conf + '% confidence';
+                resultConfBadge.textContent = '🎯 ' + conf + '% confidence';
                 resultConfBadge.style.background = confBg;
                 resultConfBadge.style.color = confColor;
 
@@ -1315,7 +1318,7 @@
                 } else {
                     // High confidence
                     lowConfDiv.style.display = 'none';
-                    resultCalPer100.innerHTML = '📊 ' + data.cal_per_100g + ' kcal/100g';
+                    resultCalPer100.textContent = '📊 ' + data.cal_per_100g + ' kcal/100g';
                     resultCalPer100.style.display = 'inline-flex';
                     resultCalValue.textContent = data.estimated_calories;
                     resultCalLabel.textContent = 'kcal';
@@ -1336,7 +1339,7 @@
                 const estimated = Math.round((calPer100 / 100) * weight);
 
                 resultName.textContent = sel.dataset.display || sel.value;
-                resultCalPer100.innerHTML = '📊 ' + calPer100 + ' kcal/100g';
+                resultCalPer100.textContent = '📊 ' + calPer100 + ' kcal/100g';
                 resultCalPer100.style.display = 'inline-flex';
                 resultCalValue.textContent = estimated;
                 resultCalLabel.textContent = 'kcal';
@@ -1357,6 +1360,12 @@
                 saveBtn.disabled = true;
                 saveStatus.textContent = 'Saving...';
 
+                const showStatus = (text, color) => {
+                    saveStatus.textContent = text;
+                    saveStatus.style.color = color;
+                    saveStatus.style.fontWeight = '600';
+                };
+
                 const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
                 try {
                     const resp = await fetch("{% url 'food_calorie_save' %}", {
@@ -1366,14 +1375,14 @@
                     });
                     const result = await resp.json();
                     if (resp.ok && result.success) {
-                        saveStatus.innerHTML = '<span style="color:#10b981; font-weight:600;">✅ ' + result.message + '</span>';
+                        showStatus('✅ ' + result.message, '#10b981');
                         saveBtn.disabled = true;
                     } else {
-                        saveStatus.innerHTML = '<span style="color:#ef4444;">❌ ' + (result.error || 'Failed') + '</span>';
+                        showStatus('❌ ' + (result.error || 'Failed'), '#ef4444');
                         saveBtn.disabled = false;
                     }
                 } catch(err) {
-                    saveStatus.innerHTML = '<span style="color:#ef4444;">❌ Network error</span>';
+                    showStatus('❌ Network error', '#ef4444');
                     saveBtn.disabled = false;
                 }
             });
@@ -1388,7 +1397,7 @@
                 <a href="{% url 'download_plan' %}" class="btn btn-primary">Download Plan</a>
             </div>
             <div id="planContent" class="plan-content">
-                {{ weight_loss_plan|safe }}
+                {{ weight_loss_plan }}
             </div>
         </div>
         {% endif %}
@@ -1411,7 +1420,7 @@
         
 
     </main>
-    <script>
+    <script nonce="{{ request.csp_nonce }}">
     (function(){
         // Particle network — welcome banner signature moment
         const canvas = document.getElementById('welcomeParticles');
@@ -1539,7 +1548,7 @@
         }
     })();
     </script>
-    <script>
+    <script nonce="{{ request.csp_nonce }}">
     (function(){
         // 3D tilt effect for cards
         const tiltElements = document.querySelectorAll('.tiltable');

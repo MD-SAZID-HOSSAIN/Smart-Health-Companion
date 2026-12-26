@@ -10,18 +10,49 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
+import os
 from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
+from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# Secrets and per-machine settings come from the environment. For local
+# development keep them in a .env file next to manage.py (never commit it).
+load_dotenv(os.getenv('DJANGO_ENV_FILE', BASE_DIR / '.env'))
 
 
-SECRET_KEY = 'django-insecure--=fvld(6b7=&g7s@g@c(_6td893m^fvum5xk1urr(ak0a8k^c9'
+def env(name, default=''):
+    return os.getenv(name, default).strip()
 
-DEBUG = True
 
-ALLOWED_HOSTS = ['localhost', '127.0.0.1', 'testserver']
+def env_bool(name, default=False):
+    return env(name, str(default)).lower() in ('1', 'true', 'yes', 'on')
 
+
+def env_list(name, default=''):
+    return [item.strip() for item in env(name, default).split(',') if item.strip()]
+
+
+def require(name):
+    value = env(name)
+    if not value:
+        raise ImproperlyConfigured(f'Set {name} in the environment or in {BASE_DIR / ".env"} (see .env.example).')
+    return value
+
+
+# Off unless explicitly enabled, so a server never shows tracebacks by accident.
+DEBUG = env_bool('DJANGO_DEBUG')
+SECRET_KEY = require('DJANGO_SECRET_KEY')
+ALLOWED_HOSTS = env_list('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1')
+
+# Where the Django admin lives. Production has to choose its own address.
+ADMIN_URL = (env('DJANGO_ADMIN_URL') or ('admin/' if DEBUG else require('DJANGO_ADMIN_URL'))).strip('/') + '/'
+
+# E-mailed links are built from the host name, so it must not be open to anything.
+if not DEBUG and '*' in ALLOWED_HOSTS:
+    raise ImproperlyConfigured('DJANGO_ALLOWED_HOSTS cannot be "*"; list the real host names.')
 
 
 INSTALLED_APPS = [
@@ -31,11 +62,13 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'anymail',
     'mainapp',
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'mainapp.middleware.SecurityHeadersMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -118,31 +151,58 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Authentication settings
+AUTHENTICATION_BACKENDS = ['mainapp.backends.RateLimitedModelBackend']
 LOGIN_URL = '/login/'
 LOGIN_REDIRECT_URL = '/dashboard/'
 LOGOUT_REDIRECT_URL = '/login/'
 
-CSRF_COOKIE_SECURE = False
-CSRF_COOKIE_HTTPONLY = False
-CSRF_TRUSTED_ORIGINS = []
-CSRF_USE_SESSIONS = False
-CSRF_COOKIE_SAMESITE = 'Lax'
+PASSWORD_RESET_TIMEOUT = 60 * 60  # reset and sign-up links
 
-# OpenAI Configuration
-import os
-OPENAI_API_KEY = os.getenv('OPENAI_API_KEY', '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')
-OPENAI_BASE_URL = os.getenv('OPENAI_BASE_URL', 'https://openrouter.ai/api/v1')
-OPENAI_MODEL = os.getenv('OPENAI_MODEL', 'openai/gpt-oss-20b:free')
+# Cookies and HTTPS. HTTPS protections switch on whenever DEBUG is off.
+HTTPS = env_bool('DJANGO_HTTPS', not DEBUG)
+SECURE_SSL_REDIRECT = HTTPS
+SESSION_COOKIE_SECURE = HTTPS
+CSRF_COOKIE_SECURE = HTTPS
+CSRF_COOKIE_HTTPONLY = True
+SECURE_HSTS_SECONDS = int(env('DJANGO_HSTS_SECONDS', '3600')) if HTTPS else 0
+CSRF_TRUSTED_ORIGINS = env_list('DJANGO_CSRF_TRUSTED_ORIGINS')
 
-# Media 
+# Behind a reverse proxy the real client address and scheme arrive in headers.
+# Only trust them when told how many proxies there are. Production must say (0 is
+# allowed): a forgotten value would make every visitor share one rate limit.
+TRUSTED_PROXY_COUNT = int(env('DJANGO_TRUSTED_PROXY_COUNT')
+                          or ('0' if DEBUG else require('DJANGO_TRUSTED_PROXY_COUNT')))
+if TRUSTED_PROXY_COUNT:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+# AI provider
+OPENAI_API_KEY = env('OPENAI_API_KEY')
+OPENAI_BASE_URL = env('OPENAI_BASE_URL', 'https://openrouter.ai/api/v1')
+OPENAI_MODEL = env('OPENAI_MODEL', 'google/gemma-4-31b-it:free')
+# Small model tried when the main one fails; only for users with no conditions or allergies. Empty: off.
+OPENAI_BACKUP_MODEL = env('OPENAI_BACKUP_MODEL', 'liquid/lfm-3-1.7b:free')
+
+# Media
 MEDIA_URL = 'media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
-#forgot password by Email send OTP
-EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
-EMAIL_HOST = 'smtp.gmail.com'
-EMAIL_PORT = 587
-EMAIL_USE_TLS = True
-EMAIL_HOST_USER = 'sadikhasnat57@gmail.com'
-EMAIL_HOST_PASSWORD = 'pfklbpxloaaszyob'
-DEFAULT_FROM_EMAIL = EMAIL_HOST_USER
+# E-mail (verification and password reset) goes through Brevo's HTTPS API.
+BREVO_API_KEY = env('BREVO_API_KEY') if DEBUG else require('BREVO_API_KEY')
+EMAIL_FROM = env('EMAIL_FROM') if DEBUG and not BREVO_API_KEY else require('EMAIL_FROM')
+ANYMAIL = {'BREVO_API_KEY': BREVO_API_KEY, 'REQUESTS_TIMEOUT': 10}
+DEFAULT_FROM_EMAIL = EMAIL_FROM or 'noreply@localhost'
+EMAIL_BACKEND = (
+    'anymail.backends.brevo.EmailBackend' if BREVO_API_KEY
+    else 'django.core.mail.backends.console.EmailBackend'
+)
+
+# Errors are hidden from visitors, so write them to the server log.
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'handlers': {'console': {'class': 'logging.StreamHandler'}},
+    'loggers': {
+        'django.request': {'handlers': ['console'], 'level': 'ERROR', 'propagate': False},
+        'mainapp': {'handlers': ['console'], 'level': 'INFO'},
+    },
+}

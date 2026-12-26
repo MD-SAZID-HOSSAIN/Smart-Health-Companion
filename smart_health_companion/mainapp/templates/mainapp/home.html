@@ -585,7 +585,7 @@
             .footer-content { grid-template-columns: 1fr; }
         }
     </style>
-    <script>document.documentElement.classList.add('js-anim');</script>
+    <script nonce="{{ request.csp_nonce }}">document.documentElement.classList.add('js-anim');</script>
     <script src="{% static 'js/particles.js' %}"></script>
 </head>
 <body>
@@ -605,7 +605,7 @@
             <div class="auth-buttons">
                 {% if request.user.is_authenticated %}
                     <a href="{% url 'dashboard' %}" class="btn btn-outline">Dashboard</a>
-                    <a href="{% url 'logout' %}" class="btn btn-primary">Logout</a>
+                    <form method="post" action="{% url 'logout' %}" style="display:inline; margin:0;">{% csrf_token %}<button type="submit" class="btn btn-primary">Logout</button></form>
                 {% else %}
                     <a href="{% url 'login' %}" class="btn btn-outline">Login</a>
                     <a href="{% url 'register' %}" class="btn btn-primary">Sign Up</a>
@@ -799,7 +799,7 @@
         </div>
     </footer>
 
-    <script>
+    <script nonce="{{ request.csp_nonce }}">
         document.querySelectorAll('a[href^="#"]').forEach(anchor => {
             anchor.addEventListener('click', function (e) {
                 const target = document.querySelector(this.getAttribute('href'));

@@ -1,19 +1,48 @@
-from django.shortcuts import render, redirect
+import calendar
+import json
+import logging
+from datetime import date as dt_date
+
+from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
-from django.urls import reverse
-from django.http import JsonResponse, HttpResponse
-from django.conf import settings
-from .forms import RegisterForm, ProfileForm, DailyLogForm
-from .models import Tip, Doctor, DailyLog
+from django.contrib.auth.views import PasswordResetConfirmView, PasswordResetView
 from django.core.paginator import Paginator
-import calendar
-from datetime import date as dt_date
+from django.db.models import F
+from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
+from django.shortcuts import render, redirect
+from django.urls import reverse_lazy
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.safestring import mark_safe
+from django.views.decorators.cache import never_cache
+from django.views.decorators.debug import sensitive_post_parameters
+from django.views.decorators.http import require_POST
+
+from .accounts import (is_verified, mark_verified, notify_email_changed, send_verification,
+                       user_for_link)
 from .ai_service import AIPlan
-from django.contrib.auth.models import User
-from django.contrib import messages
-from .models import PasswordResetOTP
-from .utils import send_otp_email
+from .background import run_in_background
+from .food_calories import FOOD_CALORIES, DISPLAY_NAMES
+from .forms import (RegisterForm, ProfileForm, DailyLogForm, FoodPhotoForm, FoodLogForm,
+                    SelfServicePasswordResetForm, EmailChangeForm, can_reset_by_email)
+from .models import Tip, Doctor, DailyLog
+from .ratelimit import clear, client_ip, hit, login_ident
+from .sanitize import sanitize_plan
+
+logger = logging.getLogger(__name__)
+
+HOUR = 60 * 60
+SIGNUP_DONE = ("Your account is ready and you can log in. To unlock your health report, open the link "
+               "we email you, or ask for a new one after logging in.")
+RESET_SENT = ("If an account uses that email, a reset link is on its way. It works for 1 hour. "
+              "If you asked recently, use the newest email you have.")
+TOO_MANY = "Too many requests. Please wait a while and try again."
+
+
+def may_generate_plan(user):
+    """Reports need a verified address. AI calls cost money, so a few per hour."""
+    return is_verified(user) and bool(hit('ai-plan', user.pk, 5, HOUR))
+
 
 def calculate_calorie_target(profile):
     #Calculate daily calories based on profile data
@@ -110,19 +139,28 @@ def estimate_goal_time(profile, calorie_target):
 
 def register_view(request):
     if request.method == "POST":
+        ip = client_ip(request)
+        if not hit('register-attempt', ip, 30, HOUR):
+            return render(request, "mainapp/register.html",
+                          {"form": RegisterForm(), "errors": TOO_MANY}, status=429)
+
         form = RegisterForm(request.POST)
         if form.is_valid():
+            if not hit('register', ip, 10, HOUR):
+                return render(request, "mainapp/register.html",
+                              {"form": RegisterForm(), "errors": TOO_MANY}, status=429)
             try:
                 user = form.save()
-                # success message to session for display on login page
-                request.session[
-                    'registration_success'] = f"Your account has been successfully created for {user.username}. Please log in to continue."
-                return redirect("login")
-            except Exception as e:
+            except Exception:
+                logger.exception("Registration failed")
                 return render(request, "mainapp/register.html", {
                     "form": form,
-                    "errors": f"Registration failed: {str(e)}. Please try again."
+                    "errors": "Registration failed. Please try again."
                 })
+            send_verification(request, user)
+            # success message to session for display on login page
+            request.session['registration_success'] = SIGNUP_DONE
+            return redirect("login")
         else:
             return render(request, "mainapp/register.html", {
                 "form": form,
@@ -133,6 +171,79 @@ def register_view(request):
     return render(request, "mainapp/register.html", {"form": form})
 
 
+@login_required
+@sensitive_post_parameters('password')
+def verify_email_view(request):
+    """Shows whether the address is verified; sends the link again or changes the address."""
+    user = request.user
+    if request.method == "POST":
+        if request.POST.get("action") == "change":
+            change_email(request)
+        elif not user.email:
+            messages.error(request, "Add an email address first.")
+        elif is_verified(user):
+            messages.success(request, "Your email is already verified.")
+        elif not hit('verify-resend', user.pk, 3, HOUR):
+            messages.error(request, TOO_MANY)
+        elif send_verification(request, user):
+            messages.success(request, f"Check {user.email}. If nothing arrives in a few minutes, "
+                                      "look in spam or try again in an hour.")
+        else:
+            messages.error(request, "We could not send the email. Please try again later.")
+        return redirect("verify_email")
+    return render(request, "mainapp/verify_email.html", {"verified": is_verified(user)})
+
+
+def change_email(request):
+    user = request.user
+    if not hit('email-change', user.pk, 5, 15 * 60):
+        messages.error(request, TOO_MANY)
+        return
+    form = EmailChangeForm(request.POST, user=user)
+    if not form.is_valid():
+        messages.error(request, form_error_text(form))
+        return
+    old_address, new_address = user.email, form.cleaned_data["email"]
+    if new_address.lower() == old_address.lower():
+        messages.success(request, "That is already your email address.")
+        return
+
+    was_verified = is_verified(user)
+    user.email = new_address
+    user.save(update_fields=["email"])
+    if was_verified:
+        notify_email_changed(request, old_address)
+    if send_verification(request, user):
+        messages.success(request, f"Saved. Check {new_address} to verify it.")
+    else:
+        messages.error(request, "Saved, but the verification email could not be sent. Try again later.")
+
+
+@never_cache
+@sensitive_post_parameters('password')
+def confirm_email_view(request, uidb64, token):
+    """The link alone is not enough: the person must also know the account's password."""
+    user = user_for_link(uidb64, token)
+    signed_in = request.user.is_authenticated
+    if not user:
+        messages.error(request, "That verification link is invalid, expired or already used.")
+        return redirect("verify_email" if signed_in else "login")
+
+    if request.method == "POST":
+        if not hit('confirm-email', f'{client_ip(request)}|{user.pk}', 5, 15 * 60):
+            messages.error(request, TOO_MANY)
+            return render(request, "mainapp/confirm_email.html", status=429)
+        if user.check_password(request.POST.get("password", "")):
+            if mark_verified(user):
+                messages.success(request, "Email verified. Save your profile to generate your health report.")
+            else:
+                messages.error(request, "That address is already verified on another account.")
+            return redirect("dashboard" if signed_in else "login")
+        messages.error(request, "That password is not right.")
+    return render(request, "mainapp/confirm_email.html")
+
+
+@sensitive_post_parameters('password')
 def login_view(request):
     if request.user.is_authenticated:
         return redirect("dashboard")
@@ -157,14 +268,21 @@ def login_view(request):
         if user is not None:
             if user.is_active:
                 login(request, user)
-                if next_url:
-                    return redirect(next_url)
+                # Never send people to another site after they sign in.
+                if next_url and url_has_allowed_host_and_scheme(
+                        next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+                    return HttpResponseRedirect(next_url)
                 return redirect('dashboard_username', username=user.username)
             else:
                 return render(request, "mainapp/login.html", {
                     "error": "Your account is disabled. Please contact support.",
                     "success_message": success_message
                 })
+        elif getattr(request, 'rate_limited', False):
+            return render(request, "mainapp/login.html", {
+                "error": "Too many failed attempts. Please try again in 15 minutes.",
+                "success_message": success_message
+            }, status=429)
         else:
             return render(request, "mainapp/login.html", {
                 "error": "Invalid username or password.",
@@ -174,6 +292,7 @@ def login_view(request):
     return render(request, "mainapp/login.html", {"success_message": success_message})
 
 
+@require_POST
 def logout_view(request):
     logout(request)
     return redirect("home")
@@ -250,7 +369,8 @@ def dashboard_view(request, username=None):
                     calorie_diff = abs(latest_log.calories - calories_target)
                     sleep_diff = abs(float(latest_log.sleep_hours) - recommended_sleep_hours)
                     
-                    if calorie_diff > 100 or sleep_diff > 1.0:  # Significant deviation
+                    significant = calorie_diff > 100 or sleep_diff > 1.0
+                    if significant and may_generate_plan(request.user):
                         # Regenerate plan with log data
                         profile_data = {
                             'age': profile.age, 'height': profile.height, 'current_weight': profile.current_weight,
@@ -273,10 +393,15 @@ def dashboard_view(request, username=None):
                             pass
                         try:
                             new_plan = AIPlan().generate_plan(profile_data)
+                        except Exception:
+                            logger.exception("Plan update failed")  # Don't break logging if AI fails
+                            new_plan = None
+                        # Keep the report the user already has when there is no new one.
+                        if new_plan:
                             profile.weight_loss_plan = new_plan
                             profile.save(update_fields=["weight_loss_plan"])
-                        except Exception:
-                            pass  # Don't break logging if AI fails
+                        else:
+                            messages.warning(request, "Your day is saved, but your report could not be updated right now.")
             except Exception:
                 pass  # Don't break logging flow
             return redirect('dashboard_username', username=request.user.username)
@@ -339,8 +464,10 @@ def dashboard_view(request, username=None):
         "calorie_message": calorie_message,
         "sleep_recommendation": sleep_recommendation,
         "sleep_message": sleep_message,
-        "weight_loss_plan": profile.weight_loss_plan if profile else None,
+        # Sanitized here, so the template never sees the raw model output.
+        "weight_loss_plan": mark_safe(sanitize_plan(profile.weight_loss_plan)) if profile else None,
         "log_form": log_form,
+        "email_verified": is_verified(request.user),
         "goal_weeks": goal_weeks,
         "goal_months": goal_months,
     })
@@ -359,6 +486,13 @@ def complete_profile_view(request):
         form = ProfileForm(request.POST, instance=profile)
         if form.is_valid():
             profile = form.save()
+
+            if not is_verified(request.user):
+                messages.warning(request, "Profile saved. Verify your email to generate your health report.")
+                return redirect("dashboard")
+            if not may_generate_plan(request.user):
+                messages.warning(request, "Profile saved. The plan was not regenerated: the hourly limit is reached.")
+                return redirect("dashboard")
 
             # Generate and save weight loss plan
             try:
@@ -386,16 +520,19 @@ def complete_profile_view(request):
                 except Exception:
                     pass
 
-                ai_service = AIPlan()
-                weight_loss_plan = ai_service.generate_plan(profile_data)
+                weight_loss_plan = AIPlan().generate_plan(profile_data)
 
+            except Exception:
+                logger.exception("Plan generation failed")
+                weight_loss_plan = None
+
+            # Keep the report the user already has when the AI cannot give a new one.
+            if weight_loss_plan:
                 profile.weight_loss_plan = weight_loss_plan
-                profile.save()
-
-            except Exception as e:
-                # Handle exceptions during plan generation
-                print(f"Error generating weight loss plan: {e}")
-
+                profile.save(update_fields=["weight_loss_plan"])
+            else:
+                messages.warning(request, "Profile saved, but we could not generate your report right now. "
+                                          "Please try again later.")
             return redirect("dashboard")
         else:
             return render(request, "mainapp/complete_profile.html", {
@@ -419,12 +556,8 @@ def doctor_view(request):
 
 @login_required
 def download_plan_view(request):
-    try:
-        profile = request.user.profile
-    except:
-        return redirect("dashboard")
-
-    plan_content = profile.weight_loss_plan
+    profile = getattr(request.user, "profile", None)
+    plan_content = sanitize_plan(profile.weight_loss_plan) if profile else ""
 
     if not plan_content:
         return redirect("dashboard")
@@ -483,53 +616,58 @@ def logs_view(request):
         "calendar_month_name": month_name,
         "calendar_year": base_date.year,
     })
-#Forgot password OTP
-def forgot_password_view(request):
-    if request.method == "POST":
-        email = request.POST.get("email")
-        try:
-            # Use filter().first() to handle potential duplicate emails gracefully
-            user = User.objects.filter(email=email).first()
-            if user:
-                send_otp_email(user)
-                messages.success(request, "OTP sent to your email.")
-                return redirect("verify_otp", user_id=user.id)
-            else:
-                messages.error(request, "No user found with that email.")
-        except Exception as e:
-            messages.error(request, f"An error occurred: {str(e)}")
-    return render(request, "mainapp/forgot_password.html")
+# Forgot password: Django's signed, single-use links, with rate limits
+class ForgotPasswordView(PasswordResetView):
+    form_class = SelfServicePasswordResetForm
+    template_name = "mainapp/forgot_password.html"
+    email_template_name = "mainapp/emails/password_reset.txt"
+    subject_template_name = "mainapp/emails/password_reset_subject.txt"
+    success_url = reverse_lazy("forgot_password")
 
-from django.contrib.auth.hashers import make_password
+    def form_valid(self, form):
+        if not hit('forgot-ip', client_ip(self.request), 10, HOUR):
+            messages.error(self.request, TOO_MANY)
+            return self.render_to_response(self.get_context_data(form=form), status=429)
 
-def verify_otp_view(request, user_id):
-    user = User.objects.get(id=user_id)
-    if request.method == "POST":
-        otp_input = request.POST.get("otp")
-        new_password = request.POST.get("new_password")
-        try:
-            otp_record = PasswordResetOTP.objects.get(user=user, otp=otp_input, is_used=False)
-            if otp_record.is_expired():
-                messages.error(request, "OTP expired.")
-            else:
-                user.password = make_password(new_password)
-                user.save()
-                otp_record.is_used = True
-                messages.success(request, "Password changed successfully.")
-                return redirect("login")
-        except PasswordResetOTP.DoesNotExist:
-            messages.error(request, "Invalid OTP.")
-    return render(request, "mainapp/verify_otp.html")
+        # Same answer whether or not the account exists, so addresses cannot be probed.
+        # A new link does not cancel earlier ones, so strangers cannot lock the owner out.
+        if hit('forgot-email', form.cleaned_data["email"].lower(), 3, HOUR):
+            # Only a real address costs time (finding the account, talking to the mail
+            # server), so none of that happens while the visitor waits for the reply.
+            send_link = super().form_valid
+            run_in_background(lambda: send_link(form))
+
+        messages.success(self.request, RESET_SENT)
+        return redirect("forgot_password")
+
+    def form_invalid(self, form):
+        messages.error(self.request, "Enter a valid email address.")
+        return super().form_invalid(form)
+
+
+class ResetPasswordView(PasswordResetConfirmView):
+    template_name = "mainapp/reset_password.html"
+    success_url = reverse_lazy("login")
+
+    def get_user(self, uidb64):
+        # Also covers a link mailed before the account was given staff rights.
+        user = super().get_user(uidb64)
+        return user if user and can_reset_by_email(user) else None
+
+    def form_valid(self, form):
+        response = super().form_valid(form)
+        # The owner proved they control the mailbox: that verifies it, and lifts any lockout.
+        mark_verified(self.user)
+        username = self.user.get_username()
+        clear('login-account', username)
+        clear('login', login_ident(self.request, username))
+        messages.success(self.request, "Password changed successfully.")
+        return response
 
 
 # ---------------------------------------------------------------------------
 # Food Photo Calorie Scanner
 # ---------------------------------------------------------------------------
-import json
-from .forms import FoodPhotoForm
-from .food_calories import FOOD_CALORIES, DISPLAY_NAMES
-
-
 def _predict_food(image_file):
     """
     Run EfficientNet-B0 inference on an uploaded image.
@@ -566,23 +704,31 @@ def _predict_food(image_file):
     return predicted_class, confidence_pct, list(food_class_names)
 
 
+def form_error_text(form):
+    return ' '.join(message for errors in form.errors.values() for message in errors)
+
+
 @login_required
 def food_calorie_view(request):
     """AJAX endpoint: accept food photo + weight, return prediction & calories."""
     if request.method != 'POST':
         return JsonResponse({'error': 'POST required'}, status=405)
+    # Running the model is CPU-heavy.
+    if not hit('food-scan', request.user.pk, 20, 60):
+        return JsonResponse({'error': TOO_MANY}, status=429)
 
     form = FoodPhotoForm(request.POST, request.FILES)
     if not form.is_valid():
-        return JsonResponse({'error': form.errors}, status=400)
+        return JsonResponse({'error': form_error_text(form)}, status=400)
 
     weight_grams = form.cleaned_data['weight_grams']
     image_file = form.cleaned_data['image']
 
     try:
         predicted_class, confidence_pct, all_classes = _predict_food(image_file)
-    except Exception as e:
-        return JsonResponse({'error': f'Prediction failed: {str(e)}'}, status=500)
+    except Exception:
+        logger.exception("Food prediction failed")
+        return JsonResponse({'error': 'Could not analyse this photo. Please try another one.'}, status=500)
 
     # Build calorie lookup for all classes (sent for low-confidence fallback)
     all_dishes = [
@@ -623,27 +769,27 @@ def food_calorie_save_view(request):
     """AJAX endpoint: save AI-estimated calories to today's DailyLog."""
     if request.method != 'POST':
         return JsonResponse({'error': 'POST required'}, status=405)
+    if not hit('food-save', request.user.pk, 60, 60):
+        return JsonResponse({'error': TOO_MANY}, status=429)
 
     try:
         data = json.loads(request.body)
-        calories = int(data.get('calories', 0))
-        target_date = data.get('date')
-        if target_date:
-            from datetime import datetime as dt
-            target_date = dt.strptime(target_date, '%Y-%m-%d').date()
-        else:
-            target_date = dt_date.today()
-    except (ValueError, TypeError, json.JSONDecodeError) as e:
-        return JsonResponse({'error': f'Invalid data: {str(e)}'}, status=400)
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict):
+        return JsonResponse({'error': 'Invalid data.'}, status=400)
 
-    if calories <= 0:
-        return JsonResponse({'error': 'Calories must be positive'}, status=400)
+    form = FoodLogForm(data)
+    if not form.is_valid():
+        return JsonResponse({'error': form_error_text(form)}, status=400)
+    calories = form.cleaned_data['calories']
+    target_date = form.cleaned_data['date'] or dt_date.today()
 
     # Create or update the DailyLog for this user + date
     log, _ = DailyLog.objects.get_or_create(user=request.user, date=target_date)
-    log.calories = log.calories + calories
-    log.is_ai_estimated = True
-    log.save()
+    # Added inside the database, so two quick saves cannot overwrite each other.
+    DailyLog.objects.filter(pk=log.pk).update(calories=F('calories') + calories, is_ai_estimated=True)
+    log.refresh_from_db()
 
     # Set start tracking date if first entry
     try:

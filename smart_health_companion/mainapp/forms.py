@@ -1,11 +1,62 @@
+from datetime import date, timedelta
+
 from django import forms
 from django.contrib.auth.models import User
-from django.contrib.auth.forms import UserCreationForm
+from django.contrib.auth.forms import PasswordResetForm, UserCreationForm
+from django.utils import timezone
+from PIL import Image
+from .accounts import verified_owner_id
 from .models import Profile, DailyLog
+
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_IMAGE_PIXELS = 50_000_000
+# Only these decoders ever parse an upload. (JPEG also covers the MPO files many phones produce.)
+IMAGE_DECODERS = ('JPEG', 'PNG', 'WEBP')
+MAX_DAILY_CALORIES = 20_000
+
+
+def check_log_date(value):
+    # One day of slack: visitors east of UTC are already in "tomorrow".
+    if value and not date(2000, 1, 1) <= value <= timezone.now().date() + timedelta(days=1):
+        raise forms.ValidationError('Enter a date between 2000 and today.')
+
+
+def can_reset_by_email(user):
+    """Admin and staff accounts open everyone's data, so a mailbox alone must not be enough."""
+    return not (user.is_staff or user.is_superuser)
+
+
+class SelfServicePasswordResetForm(PasswordResetForm):
+    MAX_ACCOUNTS = 5  # one request never sends more mails than this
+
+    def get_users(self, email):
+        users = [user for user in super().get_users(email) if can_reset_by_email(user)]
+        owner = verified_owner_id(email)
+        if owner:
+            # A verified account holds the address: copycat sign-ups are ignored.
+            users = [user for user in users if user.pk == owner]
+        # Oldest first, so later copycats cannot push the real account out.
+        return sorted(users, key=lambda user: (user.date_joined, user.pk))[:self.MAX_ACCOUNTS]
+
+
+class EmailChangeForm(forms.Form):
+    """Changing the address needs the password: whoever holds the address can reset the account."""
+    email = forms.EmailField(max_length=254)
+    password = forms.CharField(strip=False)
+
+    def __init__(self, *args, user, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.user = user
+
+    def clean_password(self):
+        password = self.cleaned_data['password']
+        if not self.user.check_password(password):
+            raise forms.ValidationError('That password is not right.')
+        return password
 
 
 class RegisterForm(UserCreationForm):
-    email = forms.EmailField(required=True)
+    email = forms.EmailField(required=True, max_length=254)
     first_name = forms.CharField(max_length=30, required=True)
     last_name = forms.CharField(max_length=30, required=True)
 
@@ -140,55 +191,50 @@ class ProfileForm(forms.ModelForm):
         return list(values)
 
 
-class HealthForm(forms.Form):
-    gender_choices = [
-        ("male", "Male"),
-        ("female", "Female"),
-    ]
-    activity_choices = [
-        ("sedentary", "Sedentary"),
-        ("light", "Light"),
-        ("moderate", "Moderate"),
-        ("active", "Active"),
-        ("very_active", "Very Active"),
-    ]
-    goal_choices = [
-        ("Lose Weight", "Lose Weight"),
-        ("Maintain Weight", "Maintain Weight"),
-        ("Gain Muscle", "Gain Muscle"),
-        ("Gain Muscle & Lose Fat", "Gain Muscle & Lose Fat"),
-        ("Improve Fitness", "Improve Fitness"),
-    ]
-
-    gender = forms.ChoiceField(choices=gender_choices)
-    age = forms.IntegerField(min_value=16, max_value=80)
-    height = forms.FloatField(help_text="Height in cm")
-    weight = forms.FloatField(help_text="Weight in kg")
-    activity = forms.ChoiceField(choices=activity_choices)
-    goal = forms.ChoiceField(choices=goal_choices)
-
-
 class DailyLogForm(forms.ModelForm):
-    date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}))
-    calories = forms.IntegerField(min_value=0)
-    sleep_hours = forms.DecimalField(min_value=0, max_digits=4, decimal_places=1)
-    exercise_minutes = forms.IntegerField(min_value=0)
+    date = forms.DateField(widget=forms.DateInput(attrs={'type': 'date'}), validators=[check_log_date])
+    calories = forms.IntegerField(min_value=0, max_value=MAX_DAILY_CALORIES)
+    sleep_hours = forms.DecimalField(min_value=0, max_value=24, max_digits=4, decimal_places=1)
+    exercise_minutes = forms.IntegerField(min_value=0, max_value=24 * 60)
 
     class Meta:
         model = DailyLog
         fields = ['date', 'calories', 'sleep_hours', 'exercise_minutes']
 
 
+class PhotoField(forms.ImageField):
+    """An ImageField that vets size and format before Django hands the file to Pillow."""
+
+    def to_python(self, data):
+        if data:
+            if data.size > MAX_IMAGE_BYTES:
+                raise forms.ValidationError('The photo must be 10 MB or smaller.')
+            try:
+                # Reads the header only.
+                width, height = Image.open(data, formats=IMAGE_DECODERS).size
+            except Exception:
+                raise forms.ValidationError('Use a JPEG, PNG or WebP photo.')
+            if width * height > MAX_IMAGE_PIXELS:
+                raise forms.ValidationError('The photo has too many pixels.')
+            data.seek(0)
+        return super().to_python(data)
+
+
 class FoodPhotoForm(forms.Form):
     """Form for the food photo calorie scanner."""
-    image = forms.ImageField(
+    image = PhotoField(
         required=True,
         help_text="Upload a photo of your food"
     )
     weight_grams = forms.FloatField(
         required=True,
         min_value=1,
+        max_value=10_000,
         help_text="Enter the weight of the food in grams"
     )
 
 
+class FoodLogForm(forms.Form):
+    """JSON body of the "save to log" request."""
+    calories = forms.IntegerField(min_value=1, max_value=MAX_DAILY_CALORIES)
+    date = forms.DateField(required=False, validators=[check_log_date])

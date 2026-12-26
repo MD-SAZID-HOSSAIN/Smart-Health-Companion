@@ -202,7 +202,7 @@
             </div>
         </div>
     </main>
-    <script>
+    <script nonce="{{ request.csp_nonce }}">
     (function(){
         const rows = Array.from(document.querySelectorAll('tbody tr[data-date]'));
         const parseDate = (s) => {

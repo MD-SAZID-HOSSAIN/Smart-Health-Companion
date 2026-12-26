@@ -71,7 +71,7 @@
             <div class="site-auth-buttons">
                 {% if request.user.is_authenticated %}
                     <a href="{% url 'dashboard' %}" class="btn btn-outline">Dashboard</a>
-                    <a href="{% url 'logout' %}" class="btn btn-primary">Logout</a>
+                    <form method="post" action="{% url 'logout' %}" style="display:inline; margin:0;">{% csrf_token %}<button type="submit" class="btn btn-primary">Logout</button></form>
                 {% else %}
                     <a href="{% url 'login' %}" class="btn btn-outline">Login</a>
                     <a href="{% url 'register' %}" class="btn btn-primary">Sign Up</a>
@@ -128,7 +128,7 @@
             <div class="empty">No doctors added yet. Check back soon!</div>
         {% endif %}
 
-    <script>
+    <script nonce="{{ request.csp_nonce }}">
         (function() {
             const grid = document.getElementById('doctorsGrid');
             if (!grid) return;
@@ -139,7 +139,14 @@
 
             const specialties = Array.from(new Set(cards.map(c => (c.getAttribute('data-specialty') || '').trim()))).filter(Boolean).sort();
 
-            chipsContainer.innerHTML = '<button class="chip active" data-specialty="all">All</button>' + specialties.map(s => `<button class="chip" data-specialty="${s}">${s.replace(/\b\w/g, ch => ch.toUpperCase())}</button>`).join('');
+            // Built as DOM nodes so a specialty name can never become markup.
+            chipsContainer.replaceChildren(...['all', ...specialties].map(s => {
+                const chip = document.createElement('button');
+                chip.className = s === 'all' ? 'chip active' : 'chip';
+                chip.dataset.specialty = s;
+                chip.textContent = s.replace(/\b\w/g, ch => ch.toUpperCase());
+                return chip;
+            }));
 
             const chips = Array.from(chipsContainer.querySelectorAll('.chip'));
             let activeSpecialty = 'all';
@@ -222,7 +229,7 @@
     </footer>
 
     <script src="{% static 'js/particles.js' %}"></script>
-    <script>
+    <script nonce="{{ request.csp_nonce }}">
         if (window.createRisingParticles) {
             createRisingParticles(document.getElementById('footerParticles'), document.querySelector('.site-footer'), {
                 maxCount: 50,
