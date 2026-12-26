@@ -14,26 +14,26 @@ from django.shortcuts import render, redirect
 from django.urls import reverse_lazy
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.safestring import mark_safe
-from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_POST
 
-from .accounts import (is_verified, mark_verified, notify_email_changed, send_verification,
-                       user_for_link)
-from .ai_service import AIPlan
+from .accounts import (LIMITED, SENT, check_code, is_verified, mark_verified, notify_email_changed,
+                       send_code)
 from .background import run_in_background
 from .food_calories import FOOD_CALORIES, DISPLAY_NAMES
 from .forms import (RegisterForm, ProfileForm, DailyLogForm, FoodPhotoForm, FoodLogForm,
                     SelfServicePasswordResetForm, EmailChangeForm, can_reset_by_email)
 from .models import Tip, Doctor, DailyLog
+from .pdf import report_pdf
 from .ratelimit import clear, client_ip, hit, login_ident
+from .reports import FAILED, forget_failure, report_state, request_report
 from .sanitize import sanitize_plan
 
 logger = logging.getLogger(__name__)
 
 HOUR = 60 * 60
-SIGNUP_DONE = ("Your account is ready and you can log in. To unlock your health report, open the link "
-               "we email you, or ask for a new one after logging in.")
+SIGNUP_DONE = ("Your account is ready. Log in, then choose Verify email on your dashboard "
+               "to unlock your health report.")
 RESET_SENT = ("If an account uses that email, a reset link is on its way. It works for 1 hour. "
               "If you asked recently, use the newest email you have.")
 TOO_MANY = "Too many requests. Please wait a while and try again."
@@ -150,14 +150,13 @@ def register_view(request):
                 return render(request, "mainapp/register.html",
                               {"form": RegisterForm(), "errors": TOO_MANY}, status=429)
             try:
-                user = form.save()
+                form.save()
             except Exception:
                 logger.exception("Registration failed")
                 return render(request, "mainapp/register.html", {
                     "form": form,
                     "errors": "Registration failed. Please try again."
                 })
-            send_verification(request, user)
             # success message to session for display on login page
             request.session['registration_success'] = SIGNUP_DONE
             return redirect("login")
@@ -172,26 +171,45 @@ def register_view(request):
 
 
 @login_required
-@sensitive_post_parameters('password')
+@sensitive_post_parameters('password', 'code')
 def verify_email_view(request):
-    """Shows whether the address is verified; sends the link again or changes the address."""
+    """Sends a verification code, checks it, or changes the address."""
     user = request.user
     if request.method == "POST":
-        if request.POST.get("action") == "change":
+        action = request.POST.get("action")
+        if action == "change":
             change_email(request)
+        elif action == "confirm":
+            return confirm_code(request)
         elif not user.email:
             messages.error(request, "Add an email address first.")
         elif is_verified(user):
             messages.success(request, "Your email is already verified.")
         elif not hit('verify-resend', user.pk, 3, HOUR):
             messages.error(request, TOO_MANY)
-        elif send_verification(request, user):
-            messages.success(request, f"Check {user.email}. If nothing arrives in a few minutes, "
-                                      "look in spam or try again in an hour.")
         else:
-            messages.error(request, "We could not send the email. Please try again later.")
+            outcome = send_code(request, user)
+            if outcome == SENT:
+                messages.success(request, f"We sent a code to {user.email}. Enter it below. If nothing arrives "
+                                          "in a few minutes, look in spam or try again in an hour.")
+            elif outcome == LIMITED:
+                messages.error(request, "Too many codes were requested for this address, so none was sent. "
+                                        "Try again in an hour.")
+            else:
+                messages.error(request, "We could not send the email. Please try again later.")
         return redirect("verify_email")
     return render(request, "mainapp/verify_email.html", {"verified": is_verified(user)})
+
+
+def confirm_code(request):
+    if not check_code(request.user, request.POST.get("code", "")):
+        messages.error(request, "That code is wrong or has expired. You can ask for a new one.")
+    elif not mark_verified(request.user):
+        messages.error(request, "That address is already verified on another account.")
+    else:
+        messages.success(request, "Email verified. Save your profile to generate your health report.")
+        return redirect("dashboard")
+    return redirect("verify_email")
 
 
 def change_email(request):
@@ -213,34 +231,14 @@ def change_email(request):
     user.save(update_fields=["email"])
     if was_verified:
         notify_email_changed(request, old_address)
-    if send_verification(request, user):
-        messages.success(request, f"Saved. Check {new_address} to verify it.")
+    outcome = send_code(request, user)
+    if outcome == SENT:
+        messages.success(request, f"Saved. We sent a code to {new_address}.")
+    elif outcome == LIMITED:
+        messages.error(request, "Saved, but too many codes were requested for this address, so none was sent. "
+                                "Try again in an hour.")
     else:
-        messages.error(request, "Saved, but the verification email could not be sent. Try again later.")
-
-
-@never_cache
-@sensitive_post_parameters('password')
-def confirm_email_view(request, uidb64, token):
-    """The link alone is not enough: the person must also know the account's password."""
-    user = user_for_link(uidb64, token)
-    signed_in = request.user.is_authenticated
-    if not user:
-        messages.error(request, "That verification link is invalid, expired or already used.")
-        return redirect("verify_email" if signed_in else "login")
-
-    if request.method == "POST":
-        if not hit('confirm-email', f'{client_ip(request)}|{user.pk}', 5, 15 * 60):
-            messages.error(request, TOO_MANY)
-            return render(request, "mainapp/confirm_email.html", status=429)
-        if user.check_password(request.POST.get("password", "")):
-            if mark_verified(user):
-                messages.success(request, "Email verified. Save your profile to generate your health report.")
-            else:
-                messages.error(request, "That address is already verified on another account.")
-            return redirect("dashboard" if signed_in else "login")
-        messages.error(request, "That password is not right.")
-    return render(request, "mainapp/confirm_email.html")
+        messages.error(request, "Saved, but the code could not be sent. Try again later.")
 
 
 @sensitive_post_parameters('password')
@@ -331,6 +329,9 @@ def dashboard_view(request, username=None):
             sleep_hours = log_form.cleaned_data['sleep_hours']
             exercise_minutes = log_form.cleaned_data['exercise_minutes']
 
+            previous = DailyLog.objects.filter(user=request.user, date=date).values_list(
+                'calories', 'sleep_hours', 'exercise_minutes').first()
+            changed = previous != (calories_val, sleep_hours, exercise_minutes)
             # Create or update the log for this user and date
             log, created = DailyLog.objects.update_or_create(
                 user=request.user,
@@ -364,13 +365,18 @@ def dashboard_view(request, username=None):
                 
                 latest_log = DailyLog.objects.filter(user=request.user).order_by('-date').first()
                 
+                # Only new numbers for the newest day can call for a new report.
+                is_news = changed and latest_log and latest_log.date == date
                 # Check deviation thresholds
-                if latest_log and calories_target and recommended_sleep_hours:
+                if is_news and calories_target and recommended_sleep_hours:
                     calorie_diff = abs(latest_log.calories - calories_target)
                     sleep_diff = abs(float(latest_log.sleep_hours) - recommended_sleep_hours)
                     
                     significant = calorie_diff > 100 or sleep_diff > 1.0
-                    if significant and may_generate_plan(request.user):
+                    # Reports are limited, so logging rewrites one at most once a day.
+                    if (significant and is_verified(request.user)
+                            and hit('ai-auto', request.user.pk, 1, 24 * HOUR)
+                            and may_generate_plan(request.user)):
                         # Regenerate plan with log data
                         profile_data = {
                             'age': profile.age, 'height': profile.height, 'current_weight': profile.current_weight,
@@ -391,19 +397,9 @@ def dashboard_view(request, username=None):
                             profile_data['goal_timeline_months'] = goal_months
                         except Exception:
                             pass
-                        try:
-                            new_plan = AIPlan().generate_plan(profile_data)
-                        except Exception:
-                            logger.exception("Plan update failed")  # Don't break logging if AI fails
-                            new_plan = None
-                        # Keep the report the user already has when there is no new one.
-                        if new_plan:
-                            profile.weight_loss_plan = new_plan
-                            profile.save(update_fields=["weight_loss_plan"])
-                        else:
-                            messages.warning(request, "Your day is saved, but your report could not be updated right now.")
+                        request_report(profile, profile_data)
             except Exception:
-                pass  # Don't break logging flow
+                logger.exception("Report update failed")  # the day is saved either way
             return redirect('dashboard_username', username=request.user.username)
         else:
             # Form is not valid, show errors
@@ -459,7 +455,16 @@ def dashboard_view(request, username=None):
         elif goal == 'improve_fitness':
             sleep_message = "7–8h supports training adaptation and recovery."
 
+    state = None
+    if profile:
+        # Read again: a report may have been requested above, or finished meanwhile.
+        profile.refresh_from_db()
+        state = report_state(profile)
+        if state == FAILED:
+            forget_failure(profile)
+
     return render(request, "mainapp/dashboard.html", {
+        "report_state": state,
         "calories": calories,
         "calorie_message": calorie_message,
         "sleep_recommendation": sleep_recommendation,
@@ -494,54 +499,40 @@ def complete_profile_view(request):
                 messages.warning(request, "Profile saved. The plan was not regenerated: the hourly limit is reached.")
                 return redirect("dashboard")
 
-            # Generate and save weight loss plan
+            profile_data = {
+                'age': profile.age,
+                'height': profile.height,
+                'current_weight': profile.current_weight,
+                'target_weight': profile.target_weight,
+                'gender': profile.gender,
+                'goal': profile.goal,
+                'exercise_place': profile.exercise_place,
+                'activity_level': profile.activity_level,
+                'food_allergies': profile.food_allergies or 'None',
+                'health_problems': profile.health_problems or [],
+                'other_health_problems': profile.other_health_problems or 'None',
+                'bmi': profile.bmi
+            }
+            # Attach estimated goal timeline
             try:
-                profile_data = {
-                    'age': profile.age,
-                    'height': profile.height,
-                    'current_weight': profile.current_weight,
-                    'target_weight': profile.target_weight,
-                    'gender': profile.gender,
-                    'goal': profile.goal,
-                    'exercise_place': profile.exercise_place,
-                    'activity_level': profile.activity_level,
-                    'food_allergies': profile.food_allergies or 'None',
-                    'health_problems': profile.health_problems or [],
-                    'other_health_problems': profile.other_health_problems or 'None',
-                    'bmi': profile.bmi
-                }
-
-                # Attach estimated goal timeline
-                try:
-                    calories_target, _ = calculate_calorie_target(profile)
-                    goal_weeks, goal_months = estimate_goal_time(profile, calories_target)
-                    profile_data['goal_timeline_weeks'] = goal_weeks
-                    profile_data['goal_timeline_months'] = goal_months
-                except Exception:
-                    pass
-
-                weight_loss_plan = AIPlan().generate_plan(profile_data)
-
+                calories_target, _ = calculate_calorie_target(profile)
+                goal_weeks, goal_months = estimate_goal_time(profile, calories_target)
+                profile_data['goal_timeline_weeks'] = goal_weeks
+                profile_data['goal_timeline_months'] = goal_months
             except Exception:
-                logger.exception("Plan generation failed")
-                weight_loss_plan = None
-
-            # Keep the report the user already has when the AI cannot give a new one.
-            if weight_loss_plan:
-                profile.weight_loss_plan = weight_loss_plan
-                profile.save(update_fields=["weight_loss_plan"])
-            else:
-                messages.warning(request, "Profile saved, but we could not generate your report right now. "
-                                          "Please try again later.")
+                pass
+            request_report(profile, profile_data)
             return redirect("dashboard")
         else:
             return render(request, "mainapp/complete_profile.html", {
                 "form": form,
-                "errors": "Please correct the errors below."
+                "email_verified": is_verified(request.user),
+                "errors": "Please check the highlighted answers."
             })
     else:
         form = ProfileForm(instance=profile)
-    return render(request, "mainapp/complete_profile.html", {"form": form})
+    return render(request, "mainapp/complete_profile.html",
+                  {"form": form, "email_verified": is_verified(request.user)})
 
 
 def tips_list_view(request):
@@ -555,15 +546,23 @@ def doctor_view(request):
 
 
 @login_required
+def report_status_view(request):
+    """Asked by the dashboard while a report is being written."""
+    profile = getattr(request.user, "profile", None)
+    return JsonResponse({"status": report_state(profile) if profile else "none"})
+
+
+@login_required
 def download_plan_view(request):
     profile = getattr(request.user, "profile", None)
-    plan_content = sanitize_plan(profile.weight_loss_plan) if profile else ""
-
-    if not plan_content:
+    if not profile or not profile.weight_loss_plan:
         return redirect("dashboard")
+    # Laying out a PDF takes processor time.
+    if not hit('pdf', request.user.pk, 10, 60):
+        return HttpResponse(TOO_MANY, status=429)
 
-    response = HttpResponse(plan_content, content_type='text/plain')
-    response['Content-Disposition'] = 'attachment; filename="weight_loss_plan.html"'
+    response = HttpResponse(report_pdf(profile.weight_loss_plan), content_type='application/pdf')
+    response['Content-Disposition'] = 'attachment; filename="weight_loss_plan.pdf"'
     return response
 
 
@@ -656,8 +655,7 @@ class ResetPasswordView(PasswordResetConfirmView):
 
     def form_valid(self, form):
         response = super().form_valid(form)
-        # The owner proved they control the mailbox: that verifies it, and lifts any lockout.
-        mark_verified(self.user)
+        # The owner proved they control the mailbox, so lift any lockout.
         username = self.user.get_username()
         clear('login-account', username)
         clear('login', login_ident(self.request, username))

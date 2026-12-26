@@ -103,6 +103,9 @@ DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'db.sqlite3',
+        # Take the write lock when a transaction starts and wait for it. With SQLite's
+        # default, two people saving at once get 'database is locked' and an error page.
+        'OPTIONS': {'transaction_mode': 'IMMEDIATE', 'timeout': 20},
     }
 }
 
@@ -179,7 +182,9 @@ if TRUSTED_PROXY_COUNT:
 OPENAI_API_KEY = env('OPENAI_API_KEY')
 OPENAI_BASE_URL = env('OPENAI_BASE_URL', 'https://openrouter.ai/api/v1')
 OPENAI_MODEL = env('OPENAI_MODEL', 'google/gemma-4-31b-it:free')
-# Small model tried when the main one fails; only for users with no conditions or allergies. Empty: off.
+# Tried with the same full request when the main model fails. Empty: off.
+OPENAI_SECOND_MODEL = env('OPENAI_SECOND_MODEL', 'nvidia/nemotron-3.5-lightning:free')
+# Last resort, short report; only for users with no conditions or allergies. Empty: off.
 OPENAI_BACKUP_MODEL = env('OPENAI_BACKUP_MODEL', 'liquid/lfm-3-1.7b:free')
 
 # Media

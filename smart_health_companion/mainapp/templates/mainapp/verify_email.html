@@ -36,8 +36,17 @@
                 <p class="auth-subtext">{{ request.user.email }} is not verified yet. Health reports unlock once it is.</p>
                 <form method="post">
                     {% csrf_token %}
+                    <input type="hidden" name="action" value="confirm">
+                    <div class="form-group">
+                        <label for="code">Verification code</label>
+                        <input type="text" name="code" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="8-digit code from the email" required>
+                    </div>
+                    <button type="submit" class="submit-btn">Verify</button>
+                </form>
+                <form method="post" style="margin-top: .75rem;">
+                    {% csrf_token %}
                     <input type="hidden" name="action" value="send">
-                    <button type="submit" class="submit-btn">Send Verification Email</button>
+                    <button type="submit" class="submit-btn">Send Me a Code</button>
                 </form>
             {% else %}
                 <p class="auth-subtext">Your account has no email address. Add one to unlock health reports.</p>

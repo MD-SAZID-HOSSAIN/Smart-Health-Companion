@@ -6,10 +6,16 @@ from django.db import connections
 
 logger = logging.getLogger(__name__)
 _executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix='background')
+# Reports take minutes, so they queue apart and never hold back a password reset mail.
+_report_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix='report')
 
 
 def run_in_background(task):
     _executor.submit(_run, task)
+
+
+def run_report_in_background(task):
+    _report_executor.submit(_run, task)
 
 
 def _run(task):

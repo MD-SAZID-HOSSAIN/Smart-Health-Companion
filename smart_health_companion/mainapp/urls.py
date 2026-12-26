@@ -13,11 +13,11 @@ urlpatterns = [
     path("tips/", views.tips_list_view, name="tips_list"),
     path("doctors/", views.doctor_view, name="doctor"),
     path("download-plan/", views.download_plan_view, name="download_plan"),
+    path("report-status/", views.report_status_view, name="report_status"),
     path("logs/", views.logs_view, name="logs"),
     path('forgot-password/', views.ForgotPasswordView.as_view(), name='forgot_password'),
     path('reset-password/<uidb64>/<token>/', views.ResetPasswordView.as_view(), name='password_reset_confirm'),
     path('verify-email/', views.verify_email_view, name='verify_email'),
-    path('verify-email/<uidb64>/<token>/', views.confirm_email_view, name='confirm_email'),
     path('food-calorie/', views.food_calorie_view, name='food_calorie'),
     path('food-calorie/save/', views.food_calorie_save_view, name='food_calorie_save'),
     

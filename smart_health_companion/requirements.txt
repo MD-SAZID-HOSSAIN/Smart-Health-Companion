@@ -8,3 +8,5 @@ torchvision==0.29.2
 nh3==0.3.8
 python-dotenv==1.2.5
 django-anymail==15.3
+xhtml2pdf==0.2.29
+reportlab==5.2.0

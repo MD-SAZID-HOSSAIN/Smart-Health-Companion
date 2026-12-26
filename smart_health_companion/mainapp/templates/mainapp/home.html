@@ -299,109 +299,26 @@
             box-shadow: 0 30px 60px rgba(0, 0, 0, 0.35);
         }
 
-        .vitals-head {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 1.5rem;
-            padding-bottom: 1.1rem;
-            border-bottom: 1px solid var(--line-on-dark);
-        }
-
-        .vitals-head .who { display: flex; align-items: center; gap: 0.75rem; }
-
-        .vitals-head .avatar {
-            width: 38px; height: 38px;
-            border-radius: 50%;
-            background: rgba(255, 90, 78, 0.15);
-            color: var(--coral);
-            display: flex; align-items: center; justify-content: center;
-            font-family: 'IBM Plex Mono', monospace;
-            font-weight: 600;
-            font-size: 0.85rem;
-            border: 1px solid rgba(255, 90, 78, 0.35);
-        }
-
-        .vitals-head h4 { color: #fff; font-family: 'IBM Plex Sans', sans-serif; font-size: 0.95rem; font-weight: 600; }
-        .vitals-head p { color: rgba(244, 247, 245, 0.5); font-size: 0.78rem; }
-
-        .live-dot {
-            display: flex; align-items: center; gap: 0.4rem;
-            font-family: 'IBM Plex Mono', monospace;
-            font-size: 0.7rem;
-            letter-spacing: 0.08em;
-            color: #3ED9A8;
-        }
-
-        .live-dot::before {
-            content: '';
-            width: 7px; height: 7px; border-radius: 50%;
-            background: #3ED9A8;
-            box-shadow: 0 0 0 0 rgba(62, 217, 168, 0.6);
-            animation: dot-ping 1.8s ease-out infinite;
-        }
-
-        @keyframes dot-ping {
-            0% { box-shadow: 0 0 0 0 rgba(62, 217, 168, 0.55); }
-            70% { box-shadow: 0 0 0 8px rgba(62, 217, 168, 0); }
-            100% { box-shadow: 0 0 0 0 rgba(62, 217, 168, 0); }
-        }
-
-        .vitals-grid {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 1rem;
-            margin-bottom: 1.5rem;
-        }
-
-        .vital {
-            background: var(--navy-3);
-            border: 1px solid var(--line-on-dark);
-            border-radius: 9px;
-            padding: 0.9rem 0.75rem;
-        }
-
-        .vital-value {
-            font-family: 'IBM Plex Mono', monospace;
-            font-size: 1.35rem;
-            font-weight: 600;
-            color: #fff;
-        }
-
-        .vital-value span { font-size: 0.75rem; color: rgba(244, 247, 245, 0.45); font-weight: 400; }
-
-        .vital-label {
-            font-family: 'IBM Plex Mono', monospace;
-            font-size: 0.66rem;
-            color: rgba(244, 247, 245, 0.45);
-            text-transform: uppercase;
-            letter-spacing: 0.08em;
-            margin-top: 0.3rem;
-        }
-
-        .vitals-sparkline { width: 100%; height: 44px; display: block; }
-        .vitals-sparkline path {
-            fill: none;
-            stroke: var(--teal);
-            stroke-width: 1.75;
-            stroke-dasharray: 500;
-            stroke-dashoffset: 500;
-            animation: draw-spark 1.3s ease-out 1s forwards;
-        }
-
-        @keyframes draw-spark {
-            to { stroke-dashoffset: 0; }
-        }
-
-        .vitals-foot {
-            display: flex;
-            justify-content: space-between;
-            margin-top: 0.6rem;
-            font-family: 'IBM Plex Mono', monospace;
-            font-size: 0.68rem;
-            color: rgba(244, 247, 245, 0.4);
-            letter-spacing: 0.04em;
-        }
+        /* The example day inside the card */
+        .today-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+        .today-head h2 { font-size: 1.45rem; font-weight: 600; color: #fff; }
+        .today-head span { font-size: 0.82rem; color: rgba(244, 247, 245, 0.62); }
+        /* Wraps the numbers under the rings when the column is narrow. */
+        .today-body { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 1.5rem; margin-top: 1.2rem; }
+        .today-body svg { flex: 0 1 200px; width: 200px; height: 200px; }
+        .today-body circle { fill: none; stroke-width: 15; }
+        .today-body .track { stroke: rgba(244, 247, 245, 0.09); }
+        .today-body .ring { stroke-linecap: round; transform: rotate(-90deg); transform-origin: 100px 100px; animation: sweep 1.6s cubic-bezier(0.3, 0.8, 0.2, 1) 0.9s both; }
+        @keyframes sweep { from { stroke-dasharray: 0 100; } }
+        .today-body text { fill: #fff; text-anchor: middle; font-family: 'IBM Plex Sans', sans-serif; }
+        .today-body ul { flex: 1 1 8rem; list-style: none; }
+        .today-body li { padding: 0.65rem 0 0.65rem 1rem; margin-bottom: 0.6rem; border-left: 4px solid; }
+        .today-body li b { display: block; font-size: 1.65rem; line-height: 1.15; color: #fff; font-variant-numeric: tabular-nums; }
+        .today-body li span { font-size: 0.85rem; color: rgba(244, 247, 245, 0.66); }
+        .today-body .calories { border-color: var(--coral); }
+        .today-body .sleep { border-color: #3ED9A8; }
+        .today-body .exercise { border-color: #F2B84B; }
+        .today-foot { margin-top: 1.3rem; padding-top: 1rem; border-top: 1px solid var(--line-on-dark); font-size: 0.88rem; line-height: 1.5; color: rgba(244, 247, 245, 0.66); }
 
         /* Section shared */
         .section-header { max-width: 40rem; margin-bottom: 3rem; }
@@ -635,37 +552,26 @@
             </div>
             <div class="hero-visual">
                 <div class="vitals-panel">
-                    <div class="vitals-head">
-                        <div class="who">
-                            <div class="avatar">SH</div>
-                            <div>
-                                <h4>Sadik Hasnat</h4>
-                                <p>Member since 2025</p>
-                            </div>
-                        </div>
-                        <span class="live-dot">LIVE</span>
+                    <div class="today-head">
+                        <h2>Today</h2>
+                        <span>Example day</span>
                     </div>
-                    <div class="vitals-grid">
-                        <div class="vital">
-                            <div class="vital-value"><span class="count-num" data-target="26">0</span><span>.0</span></div>
-                            <div class="vital-label">BMI</div>
-                        </div>
-                        <div class="vital">
-                            <div class="vital-value"><span class="count-num" data-target="2200">0</span><span>kcal</span></div>
-                            <div class="vital-label">Calories</div>
-                        </div>
-                        <div class="vital">
-                            <div class="vital-value"><span class="count-num" data-target="7.5" data-decimals="1">0</span><span>hrs</span></div>
-                            <div class="vital-label">Sleep</div>
-                        </div>
+                    <div class="today-body">
+                        <svg viewBox="0 0 200 200" role="img" aria-label="Example: calories at 75 percent of the target, sleep at 93 percent">
+                            <circle class="track" cx="100" cy="100" r="88"/>
+                            <circle class="ring" cx="100" cy="100" r="88" pathLength="100" stroke="#FF5A4E" stroke-dasharray="75 100"/>
+                            <circle class="track" cx="100" cy="100" r="66"/>
+                            <circle class="ring" cx="100" cy="100" r="66" pathLength="100" stroke="#3ED9A8" stroke-dasharray="93 100"/>
+                            <text x="100" y="102" font-size="34" font-weight="700">540</text>
+                            <text x="100" y="123" font-size="13" opacity="0.65">kcal left</text>
+                        </svg>
+                        <ul>
+                            <li class="calories"><b>1,620</b><span>of 2,160 kcal</span></li>
+                            <li class="sleep"><b>6.5 h</b><span>of 7 h sleep</span></li>
+                            <li class="exercise"><b>30 min</b><span>of exercise</span></li>
+                        </ul>
                     </div>
-                    <svg class="vitals-sparkline" viewBox="0 0 400 44" preserveAspectRatio="none">
-                        <path d="M0,30 20,30 40,30 55,10 70,38 85,22 100,30 400,30" />
-                    </svg>
-                    <div class="vitals-foot">
-                        <span>WEEKLY TREND</span>
-                        <span>GOAL PROGRESS 75%</span>
-                    </div>
+                    <p class="today-foot">Your calorie and sleep targets are worked out from your own details.</p>
                 </div>
             </div>
         </div>
@@ -828,35 +734,6 @@
                 });
             }, { threshold: 0.15, rootMargin: '0px 0px -40px 0px' });
             revealEls.forEach(el => observer.observe(el));
-        })();
-
-        // Count-up for the vitals readout
-        (function() {
-            const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-            const countEls = document.querySelectorAll('.count-num');
-            if (!countEls.length) return;
-
-            function animate(el) {
-                const target = parseFloat(el.dataset.target);
-                const decimals = parseInt(el.dataset.decimals || '0', 10);
-                if (reduceMotion || isNaN(target)) {
-                    el.textContent = target.toFixed(decimals);
-                    return;
-                }
-                const duration = 1200;
-                const start = performance.now();
-                function tick(now) {
-                    const progress = Math.min((now - start) / duration, 1);
-                    el.textContent = (target * progress).toFixed(decimals);
-                    if (progress < 1) requestAnimationFrame(tick);
-                    else el.textContent = target.toFixed(decimals);
-                }
-                requestAnimationFrame(tick);
-            }
-
-            window.addEventListener('load', () => {
-                setTimeout(() => countEls.forEach(animate), 900);
-            });
         })();
 
         // Rising-particle background (shared engine, see static/js/particles.js) — footer only

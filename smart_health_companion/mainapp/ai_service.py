@@ -38,8 +38,8 @@ class AIPlan:
         self.client = openai.OpenAI(
             api_key=settings.OPENAI_API_KEY or "not-configured",
             base_url=settings.OPENAI_BASE_URL,
-            timeout=120,
-            # A busy model is covered by the backup; retrying only uses up the daily quota.
+            timeout=180,
+            # A busy model is covered by the others; retrying only uses up the daily quota.
             max_retries=0,
         )
 
@@ -56,12 +56,15 @@ class AIPlan:
         """
         messages = [{"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": self._create_prompt(profile_data)}]
-        plan = self._ask(settings.OPENAI_MODEL, messages, reasoning={"enabled": False}, temperature=0.7)
-        if plan:
-            return plan
+        # Both of these get the full request and write a detailed report.
+        for model in (settings.OPENAI_MODEL, settings.OPENAI_SECOND_MODEL):
+            if model:
+                plan = self._ask(model, messages, reasoning={"enabled": False}, temperature=0.7)
+                if plan:
+                    return plan
 
         # The backup is a very small model. Its advice cannot be trusted around illness
-        # or allergies, so those users keep their old report until the main model answers.
+        # or allergies, so those users keep their old report until a larger model answers.
         if not settings.OPENAI_BACKUP_MODEL or not has_no_medical_limits(profile_data):
             return None
         messages = [{"role": "user", "content": self._create_backup_prompt(profile_data)}]

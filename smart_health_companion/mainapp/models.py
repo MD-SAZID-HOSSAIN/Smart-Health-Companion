@@ -48,6 +48,9 @@ class Profile(models.Model):
                                              help_text='Specify other health problems not listed above')
     weight_loss_plan = models.TextField(blank=True, null=True)
     start_tracking_date = models.DateField(null=True, blank=True)
+    # Set while a report is written in the background, see reports.py.
+    report_status = models.CharField(max_length=10, blank=True, default='', editable=False)
+    report_requested_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     def __str__(self):
         return f"{self.user.username}'s Profile"
@@ -141,6 +144,15 @@ class VerifiedEmail(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='verified_email')
     email = models.EmailField(unique=True)  # stored lower-cased
     verified_at = models.DateTimeField(auto_now=True)
+
+
+class EmailCode(models.Model):
+    """The one live verification code of an account; see accounts.py."""
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='email_code')
+    email = models.EmailField()  # where it was sent
+    code_hash = models.CharField(max_length=64)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    expires_at = models.DateTimeField()
 
 
 # A verification belongs to one address: change the address and it must be proved again.

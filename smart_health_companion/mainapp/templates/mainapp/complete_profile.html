@@ -1,183 +1,306 @@
+{% load static %}
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Complete Your Profile - Smart Health Companion</title>
-    {% load static %}
+    <title>Your Health Profile - Smart Health Companion</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
     <link href="{% static 'css/site.css' %}" rel="stylesheet">
     <style>
-        .form-group ul { list-style: none; padding: 0; margin: 0; }
-        .form-group li {
-            margin-bottom: 0.6rem;
-            display: flex;
-            align-items: center;
-            padding: 0.65rem 0.9rem;
-            background: var(--navy-3);
-            border: 1px solid var(--line-on-dark);
-            border-radius: 8px;
-            transition: all 0.25s ease;
+        :root { --field: #C9D5D1; --card: #FFFFFF; --bad: #B3261E;
+                --bmi-under: #4AA3F0; --bmi-ok: #32B884; --bmi-over: #F5A623; --bmi-obese: #E74C3C; }
+        body { margin: 0; background: var(--paper); }
+
+        .pf-top { background: var(--navy-3); }
+        .pf-top .bar { max-width: 1080px; margin: 0 auto; padding: .9rem 1.25rem; display: flex;
+                       justify-content: space-between; align-items: center; gap: 1rem; }
+
+        .pf-page { max-width: 1080px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+        .pf-title h1 { margin: 0 0 .35rem; font-size: clamp(1.7rem, 4vw, 2.3rem); font-weight: 600; }
+        .pf-title p { margin: 0 0 1.6rem; color: var(--ink-soft); }
+
+        .pf-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 1.5rem; align-items: start; }
+        .pf-card { background: var(--card); border: 1px solid var(--line-on-light); border-radius: 16px;
+                   padding: 1.6rem; margin-bottom: 1.25rem; }
+        .pf-card h2 { margin: 0 0 1.25rem; font-size: 1.3rem; font-weight: 600; }
+
+        fieldset { border: 0; padding: 0; margin: 0 0 1.4rem; min-width: 0; }
+        .pf-card > :last-child { margin-bottom: 0; }
+        .field { margin-bottom: 1.4rem; min-width: 0; }
+        .label, legend { display: block; padding: 0; margin-bottom: .5rem; font-weight: 600; font-size: .95rem; }
+        .optional { font-weight: 400; color: var(--ink-soft); font-size: .85rem; }
+
+        .pf-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.1rem 1rem; margin-bottom: 1.4rem; }
+        .pf-grid > .field { margin-bottom: 0; }
+        .pf-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+        input[type=number], textarea {
+            width: 100%; box-sizing: border-box; padding: .8rem .95rem; border: 1px solid var(--field);
+            border-radius: 10px; background: #fff; color: var(--ink); font: 1rem 'IBM Plex Sans', sans-serif; }
+        textarea { resize: vertical; }
+        input[type=number]:focus, textarea:focus {
+            outline: none; border-color: var(--coral); box-shadow: 0 0 0 3px rgba(255, 90, 78, .22); }
+        input::placeholder, textarea::placeholder { color: #8A9A9F; }
+        .unit { position: relative; }
+        .unit input { padding-right: 3.4rem; }
+        .unit span { position: absolute; right: .95rem; top: 50%; transform: translateY(-50%); pointer-events: none;
+                     font: .85rem 'IBM Plex Mono', monospace; color: var(--ink-soft); }
+
+        /* Radios and checkboxes stay real inputs; only their look changes. */
+        .opt { position: relative; display: block; }
+        .opt input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+        .opt span { display: block; cursor: pointer; border: 1px solid var(--field); background: #fff;
+                    transition: border-color .15s ease, background-color .15s ease; }
+        .opt span:hover { border-color: var(--ink-soft); }
+        .opt input:focus-visible + span { box-shadow: 0 0 0 3px rgba(255, 90, 78, .4); }
+
+        .segmented { display: flex; flex-wrap: wrap; gap: .5rem; }
+        .segmented .opt { flex: 1 1 5.5rem; }
+        .segmented span { text-align: center; padding: .75rem .6rem; border-radius: 10px; }
+        .segmented input:checked + span { background: var(--navy); border-color: var(--navy); color: #fff; font-weight: 600; }
+
+        .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: .6rem; }
+        .cards span { padding: 1rem; border-radius: 12px; font-weight: 500; height: 100%; box-sizing: border-box; }
+        .cards input:checked + span, .list input:checked + span {
+            border-color: var(--coral); box-shadow: inset 0 0 0 1px var(--coral); background: #FFF3F2; }
+        .cards input:checked + span::after { content: '✓'; float: right; color: var(--coral-dark); font-weight: 700; }
+
+        .list { display: grid; gap: .45rem; }
+        .list span { padding: .7rem .95rem; border-radius: 10px; font-size: .95rem; }
+
+        .chips { display: flex; flex-wrap: wrap; gap: .5rem; }
+        .chips span { padding: .55rem 1rem; border-radius: 999px; font-size: .95rem; }
+        .chips input:checked + span { background: var(--teal); border-color: var(--teal); color: #fff; }
+        .chips input:checked + span::before { content: '✓ '; }
+
+        .field-error { color: var(--bad); font-size: .85rem; margin: .4rem 0 0; }
+        .has-error input[type=number], .has-error textarea, .has-error .opt span { border-color: var(--bad); }
+        .pf-alert { border: 1px solid #F2B8B5; background: #FCEEED; color: var(--bad); border-radius: 12px;
+                    padding: .9rem 1.1rem; margin-bottom: 1.25rem; font-weight: 500; }
+        .pf-note { font-size: .85rem; color: var(--ink-soft); line-height: 1.55; margin: 0; }
+
+        /* Side panel: live BMI and the save button */
+        .pf-side { position: sticky; top: 1.25rem; }
+        .bmi-number { display: flex; align-items: baseline; gap: .6rem; margin-bottom: 1.6rem; }
+        .bmi-number strong { font: 700 2.8rem/1 'IBM Plex Sans', sans-serif; font-variant-numeric: tabular-nums; }
+        .bmi-number span { font-weight: 600; }
+        .ruler { position: relative; height: 12px; border-radius: 6px; margin: 1.9rem 0 .35rem;
+                 background: linear-gradient(90deg, var(--bmi-under) 0 14%, var(--bmi-ok) 14% 40%,
+                                             var(--bmi-over) 40% 60%, var(--bmi-obese) 60% 100%); }
+        .marker { position: absolute; top: -5px; width: 4px; height: 22px; margin-left: -2px; border-radius: 2px;
+                  transition: left .35s ease; }
+        .marker.now { background: var(--ink); }
+        .marker.goal { background: #fff; border: 1px solid var(--ink); box-sizing: border-box; width: 6px; margin-left: -3px; }
+        .marker em { position: absolute; bottom: 25px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+                     font: 600 .7rem 'IBM Plex Mono', monospace; font-style: normal; }
+        .marker.goal em { bottom: auto; top: 40px; }
+        .ticks { position: relative; height: 1rem; font: .7rem 'IBM Plex Mono', monospace; color: var(--ink-soft); }
+        .ticks span { position: absolute; transform: translateX(-50%); }
+        .ticks span:first-child { transform: none; }
+        .ticks span:last-child { transform: translateX(-100%); }
+        .goal-line { margin: 1.4rem 0 0; font-size: .9rem; min-height: 1.4em; }
+        .save { width: 100%; margin: 0 0 .75rem; border: 0; border-radius: 12px; padding: 1rem; cursor: pointer;
+                background: var(--coral); color: var(--navy); font: 700 1.02rem 'IBM Plex Sans', sans-serif; }
+        .save:hover { background: var(--coral-dark); color: #fff; }
+        .save:focus-visible { outline: 3px solid var(--navy); outline-offset: 2px; }
+        .save:disabled { opacity: .7; cursor: progress; }
+
+        @media (max-width: 860px) {
+            .pf-layout { grid-template-columns: minmax(0, 1fr); }
+            .pf-side { position: static; }
         }
-        .form-group li:hover { border-color: var(--coral); }
-        .form-group input[type="checkbox"] {
-            width: auto;
-            margin-right: 0.75rem;
-            transform: scale(1.15);
-            accent-color: var(--coral);
+        @media (max-width: 560px) {
+            .pf-card { padding: 1.15rem; }
+            .pf-top .site-logo { font-size: 1.05rem; gap: .5rem; }
+            .pf-top .site-logo img { width: 26px; }
+            .pf-top .btn { white-space: nowrap; padding: .45rem .7rem; }
+            .pf-grid, .pf-grid.three { grid-template-columns: minmax(0, 1fr); }
         }
-        .form-group li:has(input[type="checkbox"]:checked) {
-            border-color: var(--coral);
-            background: rgba(255, 90, 78, 0.08);
-        }
-        .form-group li label { color: rgba(244, 247, 245, 0.85); font-family: 'IBM Plex Sans', sans-serif; font-size: 0.92rem; text-transform: none; letter-spacing: normal; margin: 0; }
+        @media (prefers-reduced-motion: reduce) { .marker, .opt span { transition: none; } }
     </style>
 </head>
 <body>
-    <div class="auth-shell">
-        <div class="auth-grid-texture"></div>
-
-        <div class="auth-card auth-card-wide">
-            <div class="auth-logo">
-                <img src="{% static 'heart logo.png' %}" alt="Smart Health Companion">
-            </div>
-            <h2>Complete Your Health Profile</h2>
-            <p class="auth-subtext">A few details so we can personalize your plan.</p>
-
-            {% if errors %}
-                <div class="alert alert-error">{{ errors }}</div>
-            {% endif %}
-
-            {% if form.errors %}
-                <div class="alert alert-error">
-                    <strong>Please correct the following errors:</strong>
-                    <ul style="margin-top: 10px; text-align: left; padding-left: 1.2rem;">
-                        {% for field, errors in form.errors.items %}
-                            {% for error in errors %}
-                                <li>{{ field|title }}: {{ error }}</li>
-                            {% endfor %}
-                        {% endfor %}
-                    </ul>
-                </div>
-            {% endif %}
-
-            <form method="POST">
-                {% csrf_token %}
-
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="{{ form.age.id_for_label }}">{{ form.age.label }}</label>
-                        {{ form.age }}
-                        {% if form.age.errors %}
-                            <ul class="errorlist">{% for error in form.age.errors %}<li>{{ error }}</li>{% endfor %}</ul>
-                        {% endif %}
-                        {% if form.age.help_text %}<small>{{ form.age.help_text }}</small>{% endif %}
-                    </div>
-
-                    <div class="form-group">
-                        <label for="{{ form.gender.id_for_label }}">{{ form.gender.label }}</label>
-                        {{ form.gender }}
-                        {% if form.gender.errors %}
-                            <ul class="errorlist">{% for error in form.gender.errors %}<li>{{ error }}</li>{% endfor %}</ul>
-                        {% endif %}
-                        {% if form.gender.help_text %}<small>{{ form.gender.help_text }}</small>{% endif %}
-                    </div>
-                </div>
-
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="{{ form.height.id_for_label }}">{{ form.height.label }} (cm)</label>
-                        {{ form.height }}
-                        {% if form.height.errors %}
-                            <ul class="errorlist">{% for error in form.height.errors %}<li>{{ error }}</li>{% endfor %}</ul>
-                        {% endif %}
-                        {% if form.height.help_text %}<small>{{ form.height.help_text }}</small>{% endif %}
-                    </div>
-
-                    <div class="form-group">
-                        <label for="{{ form.current_weight.id_for_label }}">{{ form.current_weight.label }} (kg)</label>
-                        {{ form.current_weight }}
-                        {% if form.current_weight.errors %}
-                            <ul class="errorlist">{% for error in form.current_weight.errors %}<li>{{ error }}</li>{% endfor %}</ul>
-                        {% endif %}
-                        {% if form.current_weight.help_text %}<small>{{ form.current_weight.help_text }}</small>{% endif %}
-                    </div>
-                </div>
-
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="{{ form.target_weight.id_for_label }}">{{ form.target_weight.label }} (kg)</label>
-                        {{ form.target_weight }}
-                        {% if form.target_weight.errors %}
-                            <ul class="errorlist">{% for error in form.target_weight.errors %}<li>{{ error }}</li>{% endfor %}</ul>
-                        {% endif %}
-                        {% if form.target_weight.help_text %}<small>{{ form.target_weight.help_text }}</small>{% endif %}
-                    </div>
-
-                    <div class="form-group">
-                        <label for="{{ form.exercise_place.id_for_label }}">{{ form.exercise_place.label }}</label>
-                        {{ form.exercise_place }}
-                        {% if form.exercise_place.errors %}
-                            <ul class="errorlist">{% for error in form.exercise_place.errors %}<li>{{ error }}</li>{% endfor %}</ul>
-                        {% endif %}
-                        {% if form.exercise_place.help_text %}<small>{{ form.exercise_place.help_text }}</small>{% endif %}
-                    </div>
-                </div>
-
-                <div class="form-group">
-                    <label for="{{ form.activity_level.id_for_label }}">{{ form.activity_level.label }}</label>
-                    {{ form.activity_level }}
-                    {% if form.activity_level.errors %}
-                        <ul class="errorlist">{% for error in form.activity_level.errors %}<li>{{ error }}</li>{% endfor %}</ul>
-                    {% endif %}
-                    {% if form.activity_level.help_text %}<small>{{ form.activity_level.help_text }}</small>{% endif %}
-                </div>
-
-                <div class="form-group">
-                    <label for="{{ form.goal.id_for_label }}">{{ form.goal.label }}</label>
-                    {{ form.goal }}
-                    {% if form.goal.errors %}
-                        <ul class="errorlist">{% for error in form.goal.errors %}<li>{{ error }}</li>{% endfor %}</ul>
-                    {% endif %}
-                    {% if form.goal.help_text %}<small>{{ form.goal.help_text }}</small>{% endif %}
-                </div>
-
-                <div class="form-group">
-                    <label for="{{ form.food_allergies.id_for_label }}">{{ form.food_allergies.label }} (Optional)</label>
-                    {{ form.food_allergies }}
-                    {% if form.food_allergies.errors %}
-                        <ul class="errorlist">{% for error in form.food_allergies.errors %}<li>{{ error }}</li>{% endfor %}</ul>
-                    {% endif %}
-                    {% if form.food_allergies.help_text %}<small>{{ form.food_allergies.help_text }}</small>{% endif %}
-                </div>
-
-                <div class="form-group">
-                    <label for="{{ form.health_problems.id_for_label }}">Health Problems (Optional)</label>
-                    {{ form.health_problems }}
-                    {% if form.health_problems.errors %}
-                        <ul class="errorlist">{% for error in form.health_problems.errors %}<li>{{ error }}</li>{% endfor %}</ul>
-                    {% endif %}
-                    {% if form.health_problems.help_text %}<small>{{ form.health_problems.help_text }}</small>{% endif %}
-                </div>
-
-                <div class="form-group">
-                    <label for="{{ form.other_health_problems.id_for_label }}">If Other, please specify (Optional)</label>
-                    {{ form.other_health_problems }}
-                    {% if form.other_health_problems.errors %}
-                        <ul class="errorlist">{% for error in form.other_health_problems.errors %}<li>{{ error }}</li>{% endfor %}</ul>
-                    {% endif %}
-                    {% if form.other_health_problems.help_text %}<small>{{ form.other_health_problems.help_text }}</small>{% endif %}
-                </div>
-
-                <button type="submit" class="submit-btn">Complete Profile</button>
-            </form>
-
-            <div class="auth-links">
-                <p><a href="{% url 'dashboard' %}">← Back to Dashboard</a></p>
-            </div>
+    <header class="pf-top">
+        <div class="bar">
+            <a class="site-logo" href="{% url 'dashboard' %}"><img src="{% static 'heart logo.png' %}" alt="">Smart Health Companion</a>
+            <a class="btn btn-outline btn-sm" href="{% url 'dashboard' %}">← Dashboard</a>
         </div>
-    </div>
+    </header>
+
+    <main class="pf-page">
+        <div class="pf-title">
+            <h1>Your health profile</h1>
+            <p>Your calorie target and health report are built from these answers. You can change them any time.</p>
+        </div>
+
+        {% if errors %}<div class="pf-alert" role="alert">{{ errors }}</div>{% endif %}
+        {% for error in form.non_field_errors %}<div class="pf-alert" role="alert">{{ error }}</div>{% endfor %}
+
+        <form method="post" id="profileForm" class="pf-layout">
+            {% csrf_token %}
+            <div>
+                <section class="pf-card" aria-labelledby="about-title">
+                    <h2 id="about-title">About you</h2>
+
+                    <fieldset class="{% if form.gender.errors %}has-error{% endif %}">
+                        <legend>Gender</legend>
+                        <div class="segmented">
+                            {% for choice in form.gender %}<label class="opt">{{ choice.tag }}<span>{{ choice.choice_label }}</span></label>{% endfor %}
+                        </div>
+                        {% for error in form.gender.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+                    </fieldset>
+
+                    <div class="pf-grid three">
+                        <div class="field {% if form.age.errors %}has-error{% endif %}">
+                            <label class="label" for="{{ form.age.id_for_label }}">Age</label>
+                            <div class="unit">{{ form.age }}<span>years</span></div>
+                            {% for error in form.age.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+                        </div>
+                        <div class="field {% if form.height.errors %}has-error{% endif %}">
+                            <label class="label" for="{{ form.height.id_for_label }}">Height</label>
+                            <div class="unit">{{ form.height }}<span>cm</span></div>
+                            {% for error in form.height.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+                        </div>
+                        <div class="field {% if form.current_weight.errors %}has-error{% endif %}">
+                            <label class="label" for="{{ form.current_weight.id_for_label }}">{{ form.current_weight.label }}</label>
+                            <div class="unit">{{ form.current_weight }}<span>kg</span></div>
+                            {% for error in form.current_weight.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+                        </div>
+                    </div>
+                </section>
+
+                <section class="pf-card" aria-labelledby="goal-title">
+                    <h2 id="goal-title">Your goal</h2>
+
+                    <fieldset class="{% if form.goal.errors %}has-error{% endif %}">
+                        <legend>What do you want to do?</legend>
+                        <div class="cards">
+                            {% for choice in form.goal %}<label class="opt">{{ choice.tag }}<span>{{ choice.choice_label }}</span></label>{% endfor %}
+                        </div>
+                        {% for error in form.goal.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+                    </fieldset>
+
+                    <div class="pf-grid">
+                        <div class="field {% if form.target_weight.errors %}has-error{% endif %}">
+                            <label class="label" for="{{ form.target_weight.id_for_label }}">{{ form.target_weight.label }} <span class="optional">(optional)</span></label>
+                            <div class="unit">{{ form.target_weight }}<span>kg</span></div>
+                            {% for error in form.target_weight.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+                        </div>
+                    </div>
+
+                    <fieldset>
+                        <legend>{{ form.activity_level.label }}</legend>
+                        <div class="list">
+                            {% for choice in form.activity_level %}<label class="opt">{{ choice.tag }}<span>{{ choice.choice_label }}</span></label>{% endfor %}
+                        </div>
+                        {% for error in form.activity_level.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+                    </fieldset>
+
+                    <fieldset>
+                        <legend>{{ form.exercise_place.label }}</legend>
+                        <div class="segmented">
+                            {% for choice in form.exercise_place %}<label class="opt">{{ choice.tag }}<span>{{ choice.choice_label }}</span></label>{% endfor %}
+                        </div>
+                        {% for error in form.exercise_place.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+                    </fieldset>
+                </section>
+
+                <section class="pf-card" aria-labelledby="food-title">
+                    <h2 id="food-title">Food and health</h2>
+
+                    <div class="field">
+                        <label class="label" for="{{ form.food_allergies.id_for_label }}">{{ form.food_allergies.label }} <span class="optional">(optional)</span></label>
+                        {{ form.food_allergies }}
+                        {% for error in form.food_allergies.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+                    </div>
+
+                    <fieldset>
+                        <legend>{{ form.health_problems.label }} <span class="optional">(choose any that apply)</span></legend>
+                        <div class="chips">
+                            {% for choice in form.health_problems %}<label class="opt">{{ choice.tag }}<span>{{ choice.choice_label }}</span></label>{% endfor %}
+                        </div>
+                        {% for error in form.health_problems.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+                    </fieldset>
+
+                    <div class="field">
+                        <label class="label" for="{{ form.other_health_problems.id_for_label }}">{{ form.other_health_problems.label }} <span class="optional">(optional)</span></label>
+                        {{ form.other_health_problems }}
+                        {% for error in form.other_health_problems.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+                    </div>
+                </section>
+            </div>
+
+            <aside class="pf-side">
+                <section class="pf-card" aria-labelledby="bmi-title">
+                    <h2 id="bmi-title">Your BMI</h2>
+                    <div class="bmi-number" aria-live="polite">
+                        <strong id="bmiValue">–</strong><span id="bmiWord">Enter height and weight</span>
+                    </div>
+                    <div class="ruler" aria-hidden="true">
+                        <i class="marker now" id="bmiNow" hidden><em>Now</em></i>
+                        <i class="marker goal" id="bmiGoal" hidden><em>Target</em></i>
+                    </div>
+                    <div class="ticks" aria-hidden="true"><span style="left: 0">15</span><span style="left: 14%">18.5</span><span style="left: 40%">25</span><span style="left: 60%">30</span><span style="left: 100%">40</span></div>
+                    <p class="goal-line" id="goalLine" aria-live="polite"></p>
+                </section>
+
+                <section class="pf-card">
+                    {% if email_verified %}
+                        <button type="submit" class="save" data-busy="Saving…">Save and create my report</button>
+                        <p class="pf-note">Your report is written in the background and appears on your dashboard in a minute or two.</p>
+                    {% else %}
+                        <button type="submit" class="save" data-busy="Saving…">Save profile</button>
+                        <p class="pf-note">To get your health report, <a href="{% url 'verify_email' %}">verify your email</a> first.</p>
+                    {% endif %}
+                    <p class="pf-note" style="margin-top: .75rem;">Your report is written by an outside AI service, which receives these answers but not your name or email.</p>
+                </section>
+            </aside>
+        </form>
+    </main>
+
+    <script nonce="{{ request.csp_nonce }}">
+    (function () {
+        const form = document.getElementById('profileForm');
+        const height = form.elements['height'];
+        const weight = form.elements['current_weight'];
+        const target = form.elements['target_weight'];
+        const byId = (id) => document.getElementById(id);
+
+        const bmi = (kg, cm) => (kg >= 20 && kg <= 500 && cm >= 50 && cm <= 300) ? kg / Math.pow(cm / 100, 2) : null;
+        const word = (v) => v < 18.5 ? 'Underweight' : v < 25 ? 'Healthy range' : v < 30 ? 'Overweight' : 'Obese';
+        const place = (marker, v) => {
+            marker.hidden = v === null;
+            if (v !== null) marker.style.left = Math.max(0, Math.min(100, (v - 15) / 25 * 100)) + '%';
+        };
+
+        function update() {
+            const cm = parseFloat(height.value);
+            const now = bmi(parseFloat(weight.value), cm);
+            const goal = bmi(parseFloat(target.value), cm);
+            byId('bmiValue').textContent = now === null ? '–' : now.toFixed(1);
+            byId('bmiWord').textContent = now === null ? 'Enter height and weight' : word(now);
+            place(byId('bmiNow'), now);
+            place(byId('bmiGoal'), goal);
+            const change = parseFloat(target.value) - parseFloat(weight.value);
+            byId('goalLine').textContent = goal === null || Number.isNaN(change) ? ''
+                : Math.abs(change) < 0.1 ? 'Your target is your current weight.'
+                : Math.abs(change).toFixed(1) + ' kg to ' + (change < 0 ? 'lose' : 'gain')
+                  + '. At your target, BMI is ' + goal.toFixed(1) + ' (' + word(goal).toLowerCase() + ').';
+        }
+        [height, weight, target].forEach((input) => input.addEventListener('input', update));
+        update();
+
+        // One submit only: a second click would ask for a second report.
+        form.addEventListener('submit', () => {
+            const button = form.querySelector('.save');
+            button.disabled = true;
+            button.textContent = button.dataset.busy;
+        });
+        window.addEventListener('pageshow', (event) => { if (event.persisted) location.reload(); });
+    })();
+    </script>
 </body>
 </html>

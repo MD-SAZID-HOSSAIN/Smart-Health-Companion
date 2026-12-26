@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -16,12 +18,14 @@ from django.contrib.auth.models import Group, User
 from django.contrib.auth.tokens import PasswordResetTokenGenerator
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import OperationalError
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape
 from PIL import Image
 
-from mainapp.models import DailyLog, Doctor, Tip
+from mainapp.models import DailyLog, Doctor, Profile, Tip
 
 PASSWORD = "Str0ng-Test-Passw0rd!"
 NEW_PASSWORD = "An0ther-Good-Passw0rd!"
@@ -49,11 +53,28 @@ def mailed_path(prefix):
     return found.group(1) if found else None
 
 
+def mailed_code():
+    """The verification code in the newest e-mail, or None."""
+    found = mail.outbox and re.search(r"\b(\d{8})\b", mail.outbox[-1].body)
+    return found.group(1) if found else None
+
+
+def pdf_text(content):
+    from pypdf import PdfReader
+
+    return "\n".join(page.extract_text() for page in PdfReader(io.BytesIO(content)).pages)
+
+
 MAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend.send_messages"
 
 
 @override_settings(SECURE_SSL_REDIRECT=False)
 class Base(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.enterClassContext(patch("mainapp.reports.run_report_in_background", lambda job: job()))
+
     def make_user(self, username="alice", email="alice@example.com", **extra):
         return User.objects.create_user(username, email, PASSWORD, **extra)
 
@@ -153,9 +174,9 @@ class PasswordResetTests(Base):
         self.use_link(path)
         self.assertTrue(self.password_is(PASSWORD))
 
-    def test_resetting_by_email_also_verifies_the_address(self):
+    def test_resetting_the_password_does_not_count_as_verifying(self):
         self.use_link(self.request_link())
-        self.assertTrue(self.is_verified(self.user))
+        self.assertFalse(self.is_verified(self.user))
 
     def test_only_the_verified_account_gets_the_link(self):
         self.verify(self.user)
@@ -226,112 +247,39 @@ class ResetTimingTests(TransactionTestCase):
 
 
 class SignUpTests(Base):
-    def sign_up(self, username="bob", email="bob@example.com", client=None, **extra):
+    def sign_up(self, username="bob", email="bob@example.com", client=None):
         return (client or self.client_class()).post(reverse("register"), {
             "username": username, "first_name": "B", "last_name": "B", "email": email,
             "password1": NEW_PASSWORD, "password2": NEW_PASSWORD,
-        }, **extra)
-
-    def confirm(self, path, password=NEW_PASSWORD):
-        self.assertIsNotNone(path, "no verification link was mailed")
-        return self.client.post(path, {"password": password})
+        })
 
     def can_log_in(self, username):
         client = self.client_class()
         client.post(reverse("login"), {"username": username, "password": NEW_PASSWORD})
         return "_auth_user_id" in client.session
 
-    def user(self, username="bob"):
-        return User.objects.get(username=username)
-
-    def test_an_account_can_be_used_before_the_email_is_verified(self):
+    def test_signing_up_opens_an_unverified_account_and_sends_nothing(self):
         self.sign_up()
         self.assertTrue(self.can_log_in("bob"))
-        self.assertFalse(self.is_verified(self.user()))
-
-    def test_the_mailed_link_and_the_password_verify_the_email(self):
-        self.sign_up()
-        path = mailed_path("verify-email")
-        self.assertIsNotNone(path, "no verification link was mailed")
-        self.client.get(path)  # opening the link, as a mail scanner does, is not enough
-        self.assertFalse(self.is_verified(self.user()))
-        self.confirm(path, "not-the-password")
-        self.assertFalse(self.is_verified(self.user()))
-        self.confirm(path)
-        self.assertTrue(self.is_verified(self.user()))
-
-    def test_the_link_stops_working_after_an_hour(self):
-        self.sign_up()
-        path = mailed_path("verify-email")
-        with patch.object(PasswordResetTokenGenerator, "_now", return_value=datetime.now() + timedelta(minutes=61)):
-            self.confirm(path)
-        self.assertFalse(self.is_verified(self.user()))
-
-    def test_the_link_dies_when_the_email_changes(self):
-        self.sign_up()
-        path = mailed_path("verify-email")
-        User.objects.filter(username="bob").update(email="other@example.com")
-        self.confirm(path)
-        self.assertFalse(self.is_verified(self.user()))
+        self.assertFalse(self.is_verified(User.objects.get(username="bob")))
+        self.assertEqual(len(mail.outbox), 0)  # the code is sent when the user asks for it
 
     def test_a_taken_email_looks_the_same_as_a_new_one(self):
         self.verify(self.make_user())
 
         def observe(username, email):
-            mail.outbox.clear()
             client = self.client_class()
             response = self.sign_up(username, email, client=client)
             page = client.get(response["Location"]) if response.status_code == 302 else response
-            mails = len(mail.outbox)
             retry = self.sign_up(username, f"spare-{username}@example.com")
             return (response.status_code, response.headers.get("Location"), page.context.get("success_message"),
-                    mails, self.can_log_in(username), "already exists" in retry.content.decode())
+                    len(mail.outbox), self.can_log_in(username), "already exists" in retry.content.decode())
 
         self.assertEqual(observe("bob", "bob@example.com"), observe("mallory", "ALICE@example.com"))
-
-    def test_a_verified_address_cannot_be_verified_by_a_second_account(self):
-        self.verify(self.make_user())
-        self.sign_up("mallory", "ALICE@example.com")
-        self.assertIsNone(mailed_path("verify-email"))  # a notice, not a link
-        self.assertFalse(self.is_verified(self.user("mallory")))
-
-    def test_the_second_link_for_one_address_is_refused(self):
-        self.sign_up("first", "bob@example.com")
-        first = mailed_path("verify-email")
-        self.sign_up("second", "bob@example.com")
-        second = mailed_path("verify-email")
-        self.confirm(first)
-        self.confirm(second)
-        self.assertTrue(self.is_verified(self.user("first")))
-        self.assertFalse(self.is_verified(self.user("second")))
-
-    def test_someone_elses_unverified_account_does_not_block_the_owner(self):
-        self.sign_up("squatter", "bob@example.com")
-        self.sign_up("bob", "bob@example.com", REMOTE_ADDR="10.2.2.2")
-        self.confirm(mailed_path("verify-email"))
-        self.assertTrue(self.is_verified(self.user()))
-
-    def test_sign_up_cannot_be_used_to_flood_a_mailbox(self):
-        for i in range(15):
-            self.sign_up(f"bot{i}", "victim@example.com", REMOTE_ADDR=f"10.3.{i}.1")
-        self.assertLessEqual(len(mail.outbox), 10)
-
-    def test_one_stranger_cannot_use_up_your_verification_mails(self):
-        for i in range(8):
-            self.sign_up(f"copy{i}", "bob@example.com", REMOTE_ADDR="10.9.9.9")
-        mail.outbox.clear()
-        self.sign_up("bob", "bob@example.com", REMOTE_ADDR="10.2.2.2")
-        self.assertIsNotNone(mailed_path("verify-email"), "the owner got no link")
 
     def test_an_overlong_email_is_rejected(self):
         self.sign_up("bob", "b" * 250 + "@example.com")
         self.assertFalse(User.objects.filter(username="bob").exists())
-
-    def test_a_mail_failure_neither_loses_the_account_nor_leaks_details(self):
-        with patch(MAIL_BACKEND, side_effect=OSError("provider-internal-detail")):
-            response = self.sign_up()
-        self.assertEqual(response.status_code, 302)
-        self.assertTrue(self.can_log_in("bob"))
 
 
 class ReportGateTests(Base):
@@ -345,7 +293,7 @@ class ReportGateTests(Base):
         return self.client.get(reverse("dashboard_username", args=["alice"]))
 
     def save_profile(self):
-        with patch("mainapp.views.AIPlan") as ai:
+        with patch("mainapp.reports.AIPlan") as ai:
             ai.return_value.generate_plan.return_value = "<p>report</p>"
             response = self.client.post(reverse("complete_profile"), self.PROFILE, follow=True)
         return response, ai.return_value.generate_plan
@@ -353,7 +301,7 @@ class ReportGateTests(Base):
     def log_a_day_far_from_target(self):
         self.fill_profile(self.user)
         data = {"date": timezone.localdate().isoformat(), "calories": 5000, "sleep_hours": 4, "exercise_minutes": 0}
-        with patch("mainapp.views.AIPlan") as ai:
+        with patch("mainapp.reports.AIPlan") as ai:
             ai.return_value.generate_plan.return_value = "<p>report</p>"
             self.client.post(reverse("dashboard_username", args=["alice"]), data)
         return ai.return_value.generate_plan
@@ -417,7 +365,7 @@ class AIReportTests(Base):
         response = self.client.post(reverse("dashboard_username", args=["alice"]), data, follow=True)
         self.assertEqual(self.saved_report(), self.SAVED)
         self.assertEqual(DailyLog.objects.count(), 1)
-        self.assertContains(response, "could not be updated")
+        self.assertContains(response, "could not generate your report")
 
     def test_thinking_is_switched_off_on_openrouter_only(self):
         from mainapp.ai_service import AIPlan
@@ -431,19 +379,19 @@ class AIReportTests(Base):
         self.assertIsNone(create.call_args.kwargs["extra_body"])
 
 
-@override_settings(OPENAI_MODEL="main/model", OPENAI_BACKUP_MODEL="backup/model",
+@override_settings(OPENAI_MODEL="main/model", OPENAI_SECOND_MODEL="", OPENAI_BACKUP_MODEL="backup/model",
                    OPENAI_BASE_URL="https://openrouter.ai/api/v1")
 class BackupModelTests(Base):
     HEALTHY = {"age": 30, "gender": "M", "height": 170, "current_weight": 80, "goal": "lose_weight",
                "food_allergies": "None", "health_problems": [], "other_health_problems": "None"}
 
-    def provider(self, main, backup):
+    def provider(self, main, backup, second=None):
         """Each model replies with the given text, or raises the given exception."""
         client = patch("mainapp.ai_service.openai.OpenAI").start()
         self.addCleanup(patch.stopall)
 
         def answer(**kwargs):
-            reply = main if kwargs["model"] == "main/model" else backup
+            reply = {"main/model": main, "second/model": second}.get(kwargs["model"], backup)
             if isinstance(reply, Exception):
                 raise reply
             result = MagicMock()
@@ -491,21 +439,342 @@ class BackupModelTests(Base):
             self.assertEqual(self.asked(create), ["main/model"], change)
 
     def test_typing_no_is_not_a_condition(self):
-        create = self.provider(main=Exception("429"), backup="<p>ok</p>")
+        self.provider(main=Exception("429"), backup="<p>ok</p>")
         self.assertIsNotNone(self.generate(food_allergies="No", other_health_problems="n/a"))
+
+    @override_settings(OPENAI_SECOND_MODEL="second/model")
+    def test_a_second_model_writes_the_full_report_before_the_short_one_is_used(self):
+        create = self.provider(main=Exception("429"), second="<p>full report</p>", backup="<p>short</p>")
+        for conditions in ([], ["kidney"]):
+            create.reset_mock()
+            self.assertEqual(self.generate(health_problems=conditions), "<p>full report</p>")
+            self.assertEqual(self.asked(create), ["main/model", "second/model"])
+            main, second = create.call_args_list
+            self.assertEqual(second.kwargs["messages"], main.kwargs["messages"])  # the same full request
+
+    @override_settings(OPENAI_SECOND_MODEL="second/model")
+    def test_the_short_report_is_the_last_resort(self):
+        create = self.provider(main=Exception("429"), second="", backup="<p>short</p>")
+        self.assertIn("<p>short</p>", self.generate())
+        self.assertEqual(self.asked(create), ["main/model", "second/model", "backup/model"])
 
     def test_nothing_is_returned_when_both_fail(self):
         self.provider(main=Exception("429"), backup="")
         self.assertIsNone(self.generate())
 
 
-class VerifyPageTests(Base):
+class PdfDownloadTests(Base):
+    REPORT = ('<header style="background:linear-gradient(135deg, #2c3e50 0%, #4a6b99 100%);color:white">'
+              '<h1>Weight plan banner</h1></header>'
+              '<div style="font-family:&quot;Segoe UI&quot;, sans-serif; display:grid; gap:15px">'
+              '<h2>\U0001F34E Breakfast</h2><p>Oats and \u00bd banana \u2192 300 kcal</p>'
+              '<table><tr><th>Week</th></tr><tr><td>Weeks 1-2</td></tr></table></div>')
+
     def setUp(self):
         self.user = self.make_user()
         self.client.force_login(self.user)
 
-    def send(self):
-        return self.client.post(reverse("verify_email"), {"action": "send"}, follow=True)
+    def download(self, report):
+        profile = self.user.profile
+        profile.weight_loss_plan = report
+        profile.save()
+        return self.client.get(reverse("download_plan"))
+
+    def test_the_download_is_a_pdf_holding_the_report(self):
+        response = self.download(self.REPORT)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertIn('filename="weight_loss_plan.pdf"', response["Content-Disposition"])
+        self.assertTrue(response.content.startswith(b"%PDF"))
+        text = pdf_text(response.content)
+        for expected in ("Weight plan banner", "Breakfast", "\u00bd banana \u2192 300 kcal", "Weeks 1-2"):
+            self.assertIn(expected, text)
+        self.assertNotIn("\U0001F34E", text)  # the font has no emoji; no empty boxes
+
+    def test_colored_banners_stay_boxes_so_white_text_shows(self):
+        from mainapp.pdf import prepare
+
+        html = prepare(self.REPORT)
+        self.assertNotIn("<header", html)
+        self.assertIn("background-color:#2c3e50", html.replace(" ", ""))
+        self.assertNotIn("grid", html)
+
+    def test_a_layout_too_big_to_draw_still_gives_a_pdf(self):
+        cell = "".join(f"<p>line {i}</p>" for i in range(300))
+        response = self.download(f"<table><tr><td>{cell}</td></tr></table>")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("line 299", pdf_text(response.content))
+
+    def test_the_converter_fetches_nothing_from_the_network(self):
+        from mainapp.pdf import render
+
+        requests = []
+
+        class Spy(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Spy)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        render(f'<img src="{base}/image.png"><link rel="stylesheet" href="{base}/style.css"><p>text</p>')
+        self.assertEqual(requests, [])
+
+    def test_the_button_says_download_pdf(self):
+        self.download("<p>ok</p>")
+        page = self.client.get(reverse("dashboard_username", args=["alice"]))
+        self.assertContains(page, "Download PDF")
+        self.assertNotContains(page, "Download Plan")
+
+    def test_downloads_are_rate_limited(self):
+        self.download("<p>ok</p>")
+        codes = [self.client.get(reverse("download_plan")).status_code for _ in range(12)]
+        self.assertEqual(codes[-1], 429)
+
+
+class ProfileFormTests(Base):
+    def setUp(self):
+        self.user = self.make_user()
+        self.client.force_login(self.user)
+
+    def page(self):
+        return self.client.get(reverse("complete_profile")).content.decode()
+
+    def checked(self, html, name):
+        tags = re.findall(rf'<input[^>]*name="{name}"[^>]*>', html)
+        return [re.search(r'value="([^"]*)"', tag).group(1) for tag in tags if " checked" in tag]
+
+    def test_saved_answers_come_back_selected(self):
+        profile = self.fill_profile(self.user)
+        profile.gender, profile.goal, profile.exercise_place = "F", "build_muscle", "home"
+        profile.health_problems = ["kidney", "asthma"]
+        profile.save()
+        html = self.page()
+        self.assertEqual(self.checked(html, "gender"), ["F"])
+        self.assertEqual(self.checked(html, "goal"), ["build_muscle"])
+        self.assertEqual(self.checked(html, "exercise_place"), ["home"])
+        self.assertEqual(self.checked(html, "health_problems"), ["kidney", "asthma"])
+        self.assertIn('value="170.0"', html)
+
+    def test_required_questions_offer_no_blank_answer(self):
+        html = self.page()
+        for name in ("gender", "goal"):
+            values = re.findall(rf'<input[^>]*name="{name}"[^>]*value="([^"]*)"', html)
+            values += re.findall(rf'<input[^>]*value="([^"]*)"[^>]*name="{name}"', html)
+            self.assertTrue(values, name)
+            self.assertNotIn("", values, name)
+
+    def test_the_save_button_says_what_will_happen(self):
+        self.assertIn(">Save profile</button>", self.page())
+        self.verify(self.user)
+        self.assertIn(">Save and create my report</button>", self.page())
+
+    def test_every_answer_can_be_sent_back(self):
+        data = {"age": 30, "height": 170, "current_weight": 80, "target_weight": 70, "gender": "F",
+                "goal": "both", "exercise_place": "", "activity_level": "", "food_allergies": "peanuts",
+                "health_problems": ["kidney"], "other_health_problems": ""}
+        response = self.client.post(reverse("complete_profile"), data)
+        self.assertEqual(response.status_code, 302)
+        self.user.profile.refresh_from_db()
+        self.assertEqual(self.user.profile.goal, "both")
+        self.assertEqual(self.user.profile.health_problems, ["kidney"])
+
+
+class VerificationCodeTests(Base):
+    def setUp(self):
+        self.user = self.make_user()
+        self.client.force_login(self.user)
+
+    def send(self, client=None, **extra):
+        data = {"action": "send"}
+        return (client or self.client).post(reverse("verify_email"), data, follow=True, **extra)
+
+    def enter(self, code, client=None):
+        self.assertIsNotNone(code, "no code was mailed")
+        data = {"action": "confirm", "code": code}
+        return (client or self.client).post(reverse("verify_email"), data, follow=True)
+
+    def other_code(self, code):
+        return "00000000" if code != "00000000" else "11111111"
+
+    def logged_in(self, username, email="alice@example.com"):
+        user = self.make_user(username, email)
+        client = self.client_class()
+        client.force_login(user)
+        return user, client
+
+    def test_the_dashboard_has_a_button_that_sends_the_code(self):
+        page = self.client.get(reverse("dashboard_username", args=["alice"]))
+        self.assertContains(page, f'action="{reverse("verify_email")}"')
+        self.assertContains(page, 'name="action" value="send"')
+        self.send()
+        self.assertEqual(mail.outbox[-1].to, ["alice@example.com"])
+        self.assertIsNotNone(mailed_code())
+
+    def test_the_code_verifies_the_email(self):
+        self.send()
+        response = self.enter(mailed_code())
+        self.assertTrue(self.is_verified(self.user))
+        self.assertContains(response, "Email verified")
+
+    def test_a_code_typed_with_spaces_works(self):
+        self.send()
+        code = mailed_code()
+        self.enter(f" {code[:4]} {code[4:]} " if code else code)
+        self.assertTrue(self.is_verified(self.user))
+
+    def test_a_wrong_code_does_not_verify(self):
+        self.send()
+        response = self.enter(self.other_code(mailed_code()))
+        self.assertFalse(self.is_verified(self.user))
+        self.assertContains(response, "wrong or has expired")
+
+    def test_the_code_cannot_be_guessed(self):
+        self.send()
+        code = mailed_code()
+        for _ in range(5):
+            self.enter(self.other_code(code))
+        self.enter(code)
+        self.assertFalse(self.is_verified(self.user))
+
+    def test_the_code_works_only_once(self):
+        from mainapp.models import VerifiedEmail
+
+        self.send()
+        code = mailed_code()
+        self.enter(code)
+        VerifiedEmail.objects.all().delete()
+        self.enter(code)
+        self.assertFalse(self.is_verified(self.user))
+
+    def test_the_code_expires_after_ten_minutes(self):
+        self.send()
+        with patch("mainapp.accounts.timezone.now", return_value=timezone.now() + timedelta(minutes=11)):
+            self.enter(mailed_code())
+        self.assertFalse(self.is_verified(self.user))
+
+    def test_only_the_newest_code_works(self):
+        self.send()
+        first = mailed_code()
+        self.send()
+        second = mailed_code()
+        if first != second:
+            self.enter(first)
+            self.assertFalse(self.is_verified(self.user))
+        self.enter(second)
+        self.assertTrue(self.is_verified(self.user))
+
+    def test_a_code_dies_when_the_email_changes(self):
+        self.send()
+        User.objects.filter(pk=self.user.pk).update(email="other@example.com")
+        self.enter(mailed_code())
+        self.assertFalse(self.is_verified(self.user))
+
+    def test_another_account_cannot_use_my_code(self):
+        self.send()
+        bob, client = self.logged_in("bob", "bob@example.com")
+        self.enter(mailed_code(), client=client)
+        self.assertFalse(self.is_verified(bob))
+
+    def test_the_code_is_not_stored_in_plain_text(self):
+        from mainapp.models import EmailCode
+
+        self.send()
+        stored = [v for row in EmailCode.objects.values() for v in row.values() if isinstance(v, str)]
+        self.assertNotIn(mailed_code(), stored)
+
+    def test_sending_is_rate_limited(self):
+        for _ in range(10):
+            self.send()
+        self.assertLessEqual(len(mail.outbox), 3)
+
+    def test_a_verified_address_gets_a_notice_instead_of_a_code(self):
+        normal = self.send()
+        self.enter(mailed_code())
+        mallory, client = self.logged_in("mallory", "ALICE@example.com")
+        response = self.send(client=client)
+        self.assertIsNone(mailed_code())
+        said = lambda page: [str(m).lower() for m in page.context["messages"]]
+        self.assertEqual(said(response), said(normal))  # nothing gives the other account away
+
+    def test_the_second_account_for_one_address_is_refused(self):
+        self.send()
+        first = mailed_code()
+        second_user, client = self.logged_in("second")
+        self.send(client=client)
+        second = mailed_code()
+        self.enter(first)
+        self.enter(second, client=client)
+        self.assertTrue(self.is_verified(self.user))
+        self.assertFalse(self.is_verified(second_user))
+
+    def test_one_stranger_cannot_use_up_your_codes(self):
+        for i in range(8):
+            _, client = self.logged_in(f"copy{i}", "bob@example.com")
+            self.send(client=client, REMOTE_ADDR="10.9.9.9")
+        mail.outbox.clear()
+        _, bob = self.logged_in("bob", "bob@example.com")
+        self.send(client=bob, REMOTE_ADDR="10.2.2.2")
+        self.assertIsNotNone(mailed_code(), "the owner got no code")
+
+    def test_the_app_cannot_be_used_to_flood_a_mailbox(self):
+        for i in range(15):
+            _, client = self.logged_in(f"bot{i}", "victim@example.com")
+            self.send(client=client, REMOTE_ADDR=f"10.3.{i}.1")
+        self.assertLessEqual(len(mail.outbox), 10)
+
+    def test_a_mail_failure_shows_no_internal_details(self):
+        with patch(MAIL_BACKEND, side_effect=OSError("provider-internal-detail")):
+            response = self.send()
+        self.assertContains(response, "could not send")
+        self.assertNotContains(response, "provider-internal-detail")
+
+
+class CodeLimitMessageTests(Base):
+    """The page must not promise a mail that the limits stopped."""
+
+    def setUp(self):
+        self.user = self.make_user()
+        self.client.force_login(self.user)
+
+    def post(self, **data):
+        return self.client.post(reverse("verify_email"), data, follow=True)
+
+    def change(self, email):
+        return self.post(action="change", email=email, password=PASSWORD)
+
+    def test_asking_again_after_the_limit_says_so(self):
+        self.change("new@example.com")
+        self.post(action="send")
+        self.post(action="send")
+        mailed = len(mail.outbox)
+        response = self.post(action="send")
+        self.assertEqual(len(mail.outbox), mailed)
+        self.assertNotContains(response, "We sent a code")
+        self.assertContains(response, "Too many codes")
+
+    def test_changing_back_to_an_address_that_hit_the_limit_says_so(self):
+        self.change("new@example.com")
+        self.post(action="send")
+        self.post(action="send")
+        self.change("other@example.com")
+        mailed = len(mail.outbox)
+        response = self.change("new@example.com")
+        self.assertEqual(len(mail.outbox), mailed)
+        self.assertNotContains(response, "We sent a code")
+        self.assertContains(response, "too many codes")
+
+
+class VerifyPageTests(Base):
+    def setUp(self):
+        self.user = self.make_user()
+        self.client.force_login(self.user)
 
     def change(self, email, password=PASSWORD):
         data = {"action": "change", "email": email, "password": password}
@@ -519,20 +788,12 @@ class VerifyPageTests(Base):
         response = self.client_class().get(reverse("verify_email"))
         self.assertIn("/login/", response["Location"])
 
-    def test_the_link_can_be_sent_again(self):
-        self.send()
-        self.assertIsNotNone(mailed_path("verify-email"))
-
-    def test_sending_is_rate_limited(self):
-        for _ in range(10):
-            self.send()
-        self.assertLessEqual(len(mail.outbox), 3)
-
-    def test_an_account_without_an_email_can_add_one(self):
+    def test_an_account_without_an_email_can_add_one_and_gets_a_code(self):
         User.objects.filter(pk=self.user.pk).update(email="")
         self.change("new@example.com")
         self.assertEqual(self.email_now(), "new@example.com")
         self.assertEqual(mail.outbox[-1].to, ["new@example.com"])
+        self.assertIsNotNone(mailed_code())
 
     def test_changing_the_email_needs_the_password(self):
         self.change("thief@example.com", "not-the-password")
@@ -701,8 +962,19 @@ class XSSTests(Base):
         page = self.client.get(reverse("dashboard_username", args=["alice"])).content.decode()
         self.assert_clean(page.split('id="planContent"')[1].split('class="tips-section"')[0])
 
+    def test_a_full_document_from_the_ai_does_not_show_its_title_as_text(self):
+        from mainapp.sanitize import sanitize_plan
+
+        page = "<!DOCTYPE html><html><head><title>Stray title</title></head><body><h1>Plan</h1></body></html>"
+        clean = sanitize_plan(page)
+        self.assertNotIn("Stray title", clean)
+        self.assertIn("<h1>Plan</h1>", clean)
+
     def test_downloaded_plan_is_sanitized(self):
-        self.assert_clean(self.client.get(reverse("download_plan")).content.decode())
+        text = pdf_text(self.client.get(reverse("download_plan")).content)
+        self.assertIn("Plan", text)
+        for bad in ("steal()", "evil.example", "javascript:", "<script"):
+            self.assertNotIn(bad, text)
 
     def test_doctor_filter_does_not_build_html_from_data(self):
         Doctor.objects.create(name="A", specialty="Cardiology")
@@ -792,19 +1064,6 @@ class RateLimitTests(Base):
         self.verify(self.user)
         self.client.force_login(self.user)
 
-    def test_logging_a_day_saves_it_and_updates_the_plan_at_most_5_times_an_hour(self):
-        self.fill_profile(self.user)
-        data = {"date": timezone.localdate().isoformat(), "calories": 5000, "sleep_hours": 4, "exercise_minutes": 0}
-        with patch("mainapp.views.AIPlan") as ai:
-            ai.return_value.generate_plan.return_value = "<p>updated</p>"
-            for _ in range(7):
-                response = self.client.post(reverse("dashboard_username", args=["alice"]), data)
-                self.assertEqual(response.status_code, 302)
-        self.assertEqual(ai.return_value.generate_plan.call_count, 5)
-        self.assertEqual(DailyLog.objects.get().calories, 5000)
-        self.user.profile.refresh_from_db()
-        self.assertEqual(self.user.profile.weight_loss_plan, "<p>updated</p>")
-
     def test_food_scanner_is_rate_limited(self):
         with patch("mainapp.views._predict_food", return_value=("biryani", 90.0, ["biryani"])):
             codes = [
@@ -815,7 +1074,7 @@ class RateLimitTests(Base):
 
     def test_paid_ai_plan_generation_is_rate_limited(self):
         data = {"age": 30, "height": 170, "current_weight": 80, "gender": "M", "goal": "lose_weight"}
-        with patch("mainapp.views.AIPlan") as ai:
+        with patch("mainapp.reports.AIPlan") as ai:
             ai.return_value.generate_plan.return_value = "<p>ok</p>"
             for _ in range(10):
                 self.client.post(reverse("complete_profile"), data)
@@ -829,6 +1088,232 @@ class RateLimitTests(Base):
                 "password1": NEW_PASSWORD, "password2": NEW_PASSWORD,
             })
         self.assertLessEqual(User.objects.filter(username__startswith="bot").count(), 10)
+
+
+class DailyLogMessageTests(Base):
+    def test_a_rejected_day_says_what_is_wrong_with_each_field(self):
+        self.make_user()
+        self.client.login(username="alice", password=PASSWORD)
+        data = {"date": (timezone.localdate() + timedelta(days=30)).isoformat(),
+                "calories": 99999, "sleep_hours": 30, "exercise_minutes": 5000}
+        response = self.client.post(reverse("dashboard_username", args=["alice"]), data)
+        errors = response.context["log_form"].errors
+        self.assertEqual(set(errors), {"date", "calories", "sleep_hours", "exercise_minutes"})
+        for messages in errors.values():
+            for message in messages:
+                self.assertContains(response, escape(message))
+
+
+class AutoReportUpdateTests(Base):
+    """A saved day rewrites the report only when it is news, and at most once a day."""
+
+    def setUp(self):
+        self.user = self.make_user()
+        self.verify(self.user)
+        self.fill_profile(self.user)
+        self.client.force_login(self.user)
+        client = self.enterContext(patch("mainapp.ai_service.openai.OpenAI"))
+        self.create = client.return_value.chat.completions.create
+        self.create.return_value.choices[0].message.content = "<p>ok</p>"
+
+    def log(self, days_ago=0, calories=5000):
+        day = timezone.localdate() - timedelta(days=days_ago)
+        data = {"date": day.isoformat(), "calories": calories, "sleep_hours": 4, "exercise_minutes": 0}
+        self.client.post(reverse("dashboard_username", args=["alice"]), data)
+
+    def today_is_already_logged(self):
+        DailyLog.objects.create(user=self.user, date=timezone.localdate(), calories=5000,
+                                sleep_hours=4, exercise_minutes=0)
+
+    def test_filling_in_an_older_day_does_not_rewrite_it(self):
+        self.today_is_already_logged()
+        self.log(days_ago=3)
+        self.assertEqual(self.create.call_count, 0)
+
+    def test_saving_the_same_numbers_again_does_not_rewrite_it(self):
+        self.today_is_already_logged()
+        self.log()
+        self.assertEqual(self.create.call_count, 0)
+
+    def test_new_numbers_rewrite_it_at_most_once_a_day(self):
+        for calories in (5000, 4500, 4000):
+            self.log(calories=calories)
+        self.assertEqual(self.create.call_count, 1)
+        self.assertEqual(DailyLog.objects.get().calories, 4000)
+
+
+class ReportStatusTests(Base):
+    """What the user sees while a report is written, and which reply wins."""
+
+    SAVED = "<p>my saved report</p>"
+
+    def setUp(self):
+        self.user = self.make_user()
+        self.verify(self.user)
+        profile = self.fill_profile(self.user)
+        profile.weight_loss_plan = self.SAVED
+        profile.save()
+        self.client.force_login(self.user)
+        self.jobs = []
+        self.enterContext(patch("mainapp.reports.run_report_in_background", self.jobs.append))
+
+    def save_profile(self):
+        return self.client.post(reverse("complete_profile"), ReportGateTests.PROFILE, follow=True)
+
+    def status(self):
+        return self.client.get(reverse("report_status")).json()["status"]
+
+    def dashboard(self):
+        return self.client.get(reverse("dashboard_username", args=["alice"]))
+
+    def run_job(self, job, reply):
+        with patch("mainapp.reports.AIPlan") as ai:
+            ai.return_value.generate_plan.return_value = reply
+            job()
+        return ai.return_value.generate_plan
+
+    def saved_report(self):
+        return Profile.objects.get(user=self.user).weight_loss_plan
+
+    def test_the_page_says_the_report_is_being_written(self):
+        self.assertContains(self.save_profile(), "being written")
+        self.assertEqual(self.status(), "pending")
+        self.assertEqual(self.saved_report(), self.SAVED)
+        self.run_job(self.jobs[0], "<p>new</p>")
+        self.assertEqual(self.status(), "ready")
+        self.assertEqual(self.saved_report(), "<p>new</p>")
+        self.assertNotContains(self.dashboard(), 'id="reportPending"')
+
+    def test_a_replaced_request_is_not_sent_to_the_model(self):
+        self.save_profile()
+        self.save_profile()
+        first, second = self.jobs
+        self.run_job(second, "<p>newest</p>")
+        self.run_job(first, "<p>older</p>").assert_not_called()
+        self.assertEqual(self.saved_report(), "<p>newest</p>")
+
+    def test_a_reply_that_arrives_after_newer_answers_is_dropped(self):
+        self.save_profile()
+
+        def answers_change_meanwhile(data):
+            self.save_profile()
+            return "<p>older</p>"
+
+        with patch("mainapp.reports.AIPlan") as ai:
+            ai.return_value.generate_plan.side_effect = answers_change_meanwhile
+            self.jobs[0]()
+        self.assertEqual(self.saved_report(), self.SAVED)
+        self.assertEqual(self.status(), "pending")
+
+    def test_a_failure_is_shown_once_and_the_old_report_kept(self):
+        self.save_profile()
+        self.run_job(self.jobs[0], None)
+        self.assertEqual(self.status(), "failed")
+        self.assertContains(self.dashboard(), "could not generate your report")
+        self.assertNotContains(self.dashboard(), "could not generate your report")
+        self.assertEqual(self.saved_report(), self.SAVED)
+
+    def test_a_report_lost_in_a_restart_does_not_stay_pending(self):
+        self.save_profile()
+        Profile.objects.filter(user=self.user).update(report_requested_at=timezone.now() - timedelta(minutes=11))
+        self.assertEqual(self.status(), "failed")
+
+    def test_the_status_needs_a_login(self):
+        response = self.client_class().get(reverse("report_status"))
+        self.assertIn("/login/", response["Location"])
+
+
+@override_settings(SECURE_SSL_REDIRECT=False)
+class ReportInBackgroundTests(TransactionTestCase):
+    def test_saving_the_profile_does_not_wait_for_the_model(self):
+        from mainapp.models import VerifiedEmail
+
+        user = User.objects.create_user("alice", "alice@example.com", PASSWORD)
+        VerifiedEmail.objects.create(user=user, email=user.email)
+        self.client.force_login(user)
+        release, replied = threading.Event(), threading.Event()
+        reply = MagicMock()
+        reply.choices[0].message.content = "<p>new report</p>"
+
+        def slow_model(**request):
+            release.wait(20)
+            replied.set()
+            return reply
+
+        saved = None
+        with patch("mainapp.ai_service.openai.OpenAI") as client:
+            client.return_value.chat.completions.create.side_effect = slow_model
+            try:
+                self.client.post(reverse("complete_profile"), ReportGateTests.PROFILE)
+                waited_for_the_model = replied.is_set()
+            finally:
+                release.set()
+            for _ in range(100):
+                try:
+                    saved = Profile.objects.get(user=user).weight_loss_plan
+                except OperationalError:  # the in-memory test database locks whole tables
+                    saved = None
+                if saved:
+                    break
+                time.sleep(0.1)
+        self.assertFalse(waited_for_the_model)
+        self.assertEqual(saved, "<p>new report</p>")
+
+
+class SaveAtOnceTests(TestCase):
+    """A real database file with the project's own options, and several writers at once."""
+
+    SCRIPT = """
+import sys, threading
+from datetime import date, timedelta
+import django
+from django.conf import settings
+settings.DATABASES["default"]["NAME"] = sys.argv[1]
+django.setup()
+from django.contrib.auth.models import User
+from django.core.management import call_command
+from django.db import connections
+from mainapp.models import DailyLog
+call_command("migrate", verbosity=0)
+users = [User.objects.create(username=f"u{number}") for number in range(8)]
+connections.close_all()
+start, failed = threading.Barrier(len(users)), []
+
+def work(user):
+    start.wait()
+    try:
+        for day in range(20):
+            DailyLog.objects.update_or_create(user=user, date=date(2026, 1, 1) + timedelta(days=day),
+                                              defaults={"calories": 2000})
+    except Exception as error:
+        failed.append(str(error))
+    finally:
+        connections.close_all()
+
+threads = [threading.Thread(target=work, args=(user,)) for user in users]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+print("failed:", len(failed), failed[:1])
+"""
+
+    def test_people_saving_a_day_at_the_same_moment_all_succeed(self):
+        env = {**os.environ, "DJANGO_SETTINGS_MODULE": "smart_health_companion.settings", "DJANGO_DEBUG": "True",
+               "DJANGO_SECRET_KEY": "t3st-only-load", "DJANGO_ENV_FILE": os.devnull, "PYTHONDONTWRITEBYTECODE": "1"}
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run([sys.executable, "-c", self.SCRIPT, str(Path(folder) / "load.sqlite3")],
+                                    cwd=BASE_DIR, env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(result.stdout.strip().splitlines()[-1:], ["failed: 0 []"], result.stderr[-2000:])
+
+
+class HomeCardTests(Base):
+    def test_the_hero_card_is_a_labelled_example_day_not_a_made_up_member(self):
+        page = self.client.get(reverse("home"))
+        for wording in ("Example day", "540", "kcal left", "of 2,160 kcal", "of 7 h sleep", "of exercise"):
+            self.assertContains(page, wording)
+        self.assertNotContains(page, "Member since")
+        self.assertNotContains(page, "live-dot")
 
 
 class HeaderTests(Base):

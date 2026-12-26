@@ -61,7 +61,7 @@ Whether you're trying to lose weight, build muscle, or simply improve your lifes
 | 🔐 **Authentication** | Secure registration, login, and logout with session management |
 | 👤 **Health Profile** | Detailed user profile: age, height, weight, gender, fitness goals, activity level, food allergies, and health conditions |
 | 📊 **BMI Calculation** | Automatic BMI computation from height and current weight |
-| 🤖 **AI Health Plan** | Personalized weekly/monthly plan (meal & exercise) generated via an OpenRouter model (set `OPENAI_MODEL`; default Google Gemma 4 31B, free; `OPENAI_BACKUP_MODEL`, LiquidAI LFM3, is tried if it fails, only for users with no health conditions or allergies) |
+| 🤖 **AI Health Plan** | Personalized weekly/monthly plan (meal & exercise) generated via an OpenRouter model (set `OPENAI_MODEL`; default Google Gemma 4 31B, free; if it fails, `OPENAI_SECOND_MODEL` (NVIDIA Nemotron 3.5 Lightning) writes the same full report; `OPENAI_BACKUP_MODEL` (LiquidAI LFM3) is a short last resort, only for users with no health conditions or allergies) |
 | 📅 **Goal Timeline** | Estimated weeks/months to reach target weight using safe calorie deficit/surplus math |
 | 🍽️ **Food Calorie Recognition** | Upload a food photo → ML model (EfficientNet-B0) identifies the dish and estimates calories based on entered weight |
 | 📝 **Daily Logging** | Log daily calorie intake, sleep hours, and exercise minutes |
@@ -69,7 +69,7 @@ Whether you're trying to lose weight, build muscle, or simply improve your lifes
 | 💡 **Health Tips** | Curated tip articles categorized by fitness, nutrition, exercise, recovery, and lifestyle |
 | 🩺 **Doctor Directory** | Browse healthcare professionals with contact details |
 | 📧 **Email Verification & Password Reset** | Health reports unlock after verifying your email; single-use reset links |
-| 📄 **Plan Download** | Export your AI-generated health plan as a file |
+| 📄 **PDF Download** | Download your AI-generated health report as a PDF |
 
 ---
 
@@ -126,7 +126,6 @@ Smart-Health-Companion-with-food-calorie-/
                 ├── forgot_password.html
                 ├── reset_password.html
                 ├── verify_email.html
-                ├── confirm_email.html
                 └── about.html
 ```
 
@@ -200,10 +199,10 @@ The app ships with a custom-trained **EfficientNet-B0** model (`food_model.pt`, 
 
 ### Email Verification
 
-1. A link is emailed at sign-up. It works once, expires after 1 hour, and asks for the account password.
-2. Until then the account works, but no health report is generated.
-3. `/verify-email/` sends the link again, or adds or changes the address (password required).
-4. Only one account can hold an address as verified. Completing a password reset also verifies it.
+1. After signing up, the user logs in and presses **Verify email** on the dashboard.
+2. An 8-digit code is emailed. It expires after 10 minutes, allows 5 tries and works once; only the newest code counts.
+3. The user types it on `/verify-email/`. Until then no health report is generated.
+4. The same page adds or changes the address (password required). Only one account can hold an address as verified.
 
 ### Password Reset
 
@@ -228,6 +227,7 @@ DailyLog         — Per-user per-date record of calories, sleep, and exercise
 Tip              — Health tip article with category, slug, image, and publish flag
 Doctor           — Healthcare professional directory entry
 VerifiedEmail    — The email address an account has proved it controls
+EmailCode        — The live verification code of an account (hashed)
 ```
 
 ---
@@ -331,8 +331,7 @@ Open **http://127.0.0.1:8000/**. The Django admin is at the address set in `DJAN
 | `/food-calorie/save/` | `food_calorie_save_view` | Save AI-estimated calories to log (AJAX) |
 | `/forgot-password/` | `ForgotPasswordView` | Request a reset link |
 | `/reset-password/<uid>/<token>/` | `ResetPasswordView` | Set a new password |
-| `/verify-email/` | `verify_email_view` | Verification status; resend or change the address |
-| `/verify-email/<uid>/<token>/` | `confirm_email_view` | Verify an email address |
+| `/verify-email/` | `verify_email_view` | Send and enter the verification code; change the address |
 
 ---
 

@@ -75,110 +75,84 @@ class RegisterForm(UserCreationForm):
 
 
 class ProfileForm(forms.ModelForm):
+    """Short lists are shown as buttons and cards, so they use radio widgets."""
     GENDER_CHOICES = [
-        ('', 'Select Gender'),
         ('M', 'Male'),
         ('F', 'Female'),
         ('O', 'Other'),
     ]
 
     GOAL_CHOICES = [
-        ('', 'Select Goal'),
-        ('lose_weight', 'Lose Weight'),
-        ('maintain_weight', 'Maintain Weight'),
-        ('build_muscle', 'Gain Muscle'),
-        ('both', 'Gain Muscle & Lose Fat'),
-        ('improve_fitness', 'Improve Fitness'),
+        ('lose_weight', 'Lose weight'),
+        ('maintain_weight', 'Maintain weight'),
+        ('build_muscle', 'Gain muscle'),
+        ('both', 'Gain muscle & lose fat'),
+        ('improve_fitness', 'Improve fitness'),
     ]
 
+    # The blank choice is a real answer for the optional questions.
     EXERCISE_PLACE_CHOICES = [
-        ('', 'Select Exercise Place'),
         ('gym', 'Gym'),
         ('home', 'Home'),
         ('outdoor', 'Outdoor'),
+        ('', 'No preference'),
     ]
 
     ACTIVITY_LEVEL_CHOICES = [
-        ('', 'Select Activity Level'),
         ('sedentary', 'Sedentary – little or no exercise'),
-        ('lightly_active', 'Lightly Active – light exercise 1–3 days/week'),
-        ('moderately_active', 'Moderately Active – moderate exercise 3–5 days/week'),
-        ('very_active', 'Very Active – hard exercise 6–7 days/week'),
-        ('extra_active', 'Extra Active – intense training or physical job'),
+        ('lightly_active', 'Lightly active – light exercise 1–3 days a week'),
+        ('moderately_active', 'Moderately active – moderate exercise 3–5 days a week'),
+        ('very_active', 'Very active – hard exercise 6–7 days a week'),
+        ('extra_active', 'Extra active – intense training or a physical job'),
+        ('', 'Not sure'),
     ]
 
     HEALTH_PROBLEM_CHOICES = [
         ('diabetes', 'Diabetes'),
-        ('blood_pressure', 'Blood Pressure'),
-        ('kidney', 'Kidney Disease'),
-        ('thyroid', 'Thyroid Problems'),
+        ('blood_pressure', 'Blood pressure'),
+        ('kidney', 'Kidney disease'),
+        ('thyroid', 'Thyroid problems'),
         ('asthma', 'Asthma'),
         ('other', 'Other'),
     ]
 
     age = forms.IntegerField(
-        required=True,
-        min_value=16,
-        max_value=80,
-        help_text="Enter your age (16-80)"
+        required=True, min_value=16, max_value=80,
+        widget=forms.NumberInput(attrs={'inputmode': 'numeric', 'placeholder': '25'}),
     )
     height = forms.FloatField(
-        required=True,
-        min_value=50.0,
-        max_value=300.0,
-        help_text="Enter your height in cm (50-300)"
+        required=True, min_value=50.0, max_value=300.0,
+        widget=forms.NumberInput(attrs={'inputmode': 'decimal', 'placeholder': '170'}),
     )
     current_weight = forms.FloatField(
-        required=True,
-        min_value=20.0,
-        max_value=500.0,
-        help_text="Enter your current weight in kg (20-500)"
+        label='Current weight', required=True, min_value=20.0, max_value=500.0,
+        widget=forms.NumberInput(attrs={'inputmode': 'decimal', 'placeholder': '70'}),
     )
     target_weight = forms.FloatField(
-        required=False,
-        min_value=20.0,
-        max_value=500.0,
-        help_text="Enter your target weight in kg (20-500) - Optional"
+        label='Target weight', required=False, min_value=20.0, max_value=500.0,
+        widget=forms.NumberInput(attrs={'inputmode': 'decimal', 'placeholder': '65'}),
     )
-    gender = forms.ChoiceField(
-        choices=GENDER_CHOICES,
-        required=True,
-        help_text="Select your gender"
-    )
+    gender = forms.ChoiceField(choices=GENDER_CHOICES, required=True, widget=forms.RadioSelect)
     food_allergies = forms.CharField(
-        required=False,
-        max_length=500,
-        widget=forms.Textarea(attrs={'rows': 3}),
-        help_text="List any food allergies or dietary restrictions (optional)"
+        label='Food allergies or foods you avoid', required=False, max_length=500,
+        widget=forms.Textarea(attrs={'rows': 2, 'placeholder': 'For example: peanuts, shellfish'}),
     )
-    goal = forms.ChoiceField(
-        choices=GOAL_CHOICES,
-        required=True,
-        help_text="What is your primary health goal?"
-    )
+    goal = forms.ChoiceField(choices=GOAL_CHOICES, required=True, widget=forms.RadioSelect)
     exercise_place = forms.ChoiceField(
-        choices=EXERCISE_PLACE_CHOICES,
-        required=False,
-        help_text="Where do you prefer to exercise? (Optional)"
+        label='Where do you like to exercise?', choices=EXERCISE_PLACE_CHOICES, required=False,
+        widget=forms.RadioSelect,
     )
     activity_level = forms.ChoiceField(
-        choices=ACTIVITY_LEVEL_CHOICES,
-        required=False,
-        help_text="What is your current activity level? (Optional)"
+        label='How active are you now?', choices=ACTIVITY_LEVEL_CHOICES, required=False,
+        widget=forms.RadioSelect,
     )
-
     health_problems = forms.MultipleChoiceField(
-        choices=HEALTH_PROBLEM_CHOICES,
-        required=False,
+        label='Health conditions', choices=HEALTH_PROBLEM_CHOICES, required=False,
         widget=forms.CheckboxSelectMultiple(),
-        help_text="Select any health problems you have (optional)"
     )
-
     other_health_problems = forms.CharField(
-        required=False,
-        max_length=500,
-        widget=forms.Textarea(attrs={'rows': 2}),
-        help_text="If 'Other', please specify (optional)"
+        label='Anything else we should know?', required=False, max_length=500,
+        widget=forms.Textarea(attrs={'rows': 2, 'placeholder': 'For example: knee injury, pregnancy'}),
     )
 
     class Meta:

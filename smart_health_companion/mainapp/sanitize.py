@@ -23,6 +23,8 @@ def sanitize_plan(html):
     return nh3.clean(
         html or '',
         tags=TAGS,
+        # Dropped together with what is inside them, instead of leaving the text behind.
+        clean_content_tags={'script', 'style', 'title'},
         attributes={'*': {'style'}, 'a': {'href', 'title'}, 'td': {'colspan', 'rowspan'}, 'th': {'colspan', 'rowspan'}},
         url_schemes={'http', 'https', 'mailto'},
         filter_style_properties=STYLES,

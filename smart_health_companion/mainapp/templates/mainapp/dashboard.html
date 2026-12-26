@@ -374,6 +374,8 @@
             gap: .5rem;
         }
         .muted { color: var(--ink-soft); font-size: .95rem; }
+        .report-note { background: #e6f4f2; color: #14524c; border: 1px solid #b7ded9; padding: 1rem; border-radius: 10px; margin-bottom: 1rem; }
+        .errorlist { list-style: none; margin: .35rem 0 .5rem; padding: 0; color: #b42318; font-size: .85rem; font-weight: 600; }
         .form-grid {
             display: grid;
             grid-template-columns: repeat(4, minmax(160px, 1fr));
@@ -698,7 +700,11 @@
         {% if not email_verified %}
         <div class="alert" style="background: #fff3cd; color: #856404; border: 1px solid #ffeeba; padding: 1rem; border-radius: 10px; margin-bottom: 1rem;">
             Verify your email to generate your health report.
-            <a href="{% url 'verify_email' %}" style="font-weight: 700; color: inherit; text-decoration: underline;">Verify email</a>
+            <form method="post" action="{% url 'verify_email' %}" style="display: inline; margin: 0 0 0 .5rem;">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="send">
+                <button type="submit" class="btn btn-primary btn-sm">Verify email</button>
+            </form>
         </div>
         {% endif %}
 
@@ -709,6 +715,19 @@
                 {{ message }}
             </div>
             {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if report_state == "pending" %}
+        <div class="alert report-note" id="reportPending" role="status" data-status-url="{% url 'report_status' %}">
+            <span data-when="pending">Your report is being written. This usually takes 1 to 2 minutes, and you can keep using the page.</span>
+            <span data-when="ready" hidden>Your report is ready.
+                <a href="{% url 'dashboard_username' username=request.user.username %}" class="btn btn-primary btn-sm">Show my report</a></span>
+            <span data-when="failed" hidden>We could not generate your report just now. Any earlier report is kept. Try again from Update Profile.</span>
+        </div>
+        {% elif report_state == "failed" %}
+        <div class="alert report-note" role="alert">
+            We could not generate your report just now. Any earlier report is kept. Try again from Update Profile.
         </div>
         {% endif %}
 
@@ -1036,18 +1055,22 @@
                     <div class="field">
                         <label class="label">{{ log_form.date.label }}</label>
                         <div class="control">{{ log_form.date }}</div>
+                        {{ log_form.date.errors }}
                     </div>
                     <div class="field">
                         <label class="label">{{ log_form.calories.label }}</label>
                         <div class="control">{{ log_form.calories }}</div>
+                        {{ log_form.calories.errors }}
                     </div>
                     <div class="field">
                         <label class="label">{{ log_form.sleep_hours.label }}</label>
                         <div class="control">{{ log_form.sleep_hours }}</div>
+                        {{ log_form.sleep_hours.errors }}
                     </div>
                     <div class="field">
                         <label class="label">{{ log_form.exercise_minutes.label }}</label>
                         <div class="control">{{ log_form.exercise_minutes }}</div>
+                        {{ log_form.exercise_minutes.errors }}
                     </div>
                 </div>
                 <div class="actions" style="text-align:right;">
@@ -1394,7 +1417,7 @@
         <div id="weightLossPlanSection" class="weight-loss-plan-section reveal">
             <div class="plan-header">
                 <h3>Your Personalized Weight Loss Plan</h3>
-                <a href="{% url 'download_plan' %}" class="btn btn-primary">Download Plan</a>
+                <a href="{% url 'download_plan' %}" class="btn btn-primary">Download PDF</a>
             </div>
             <div id="planContent" class="plan-content">
                 {{ weight_loss_plan }}
@@ -1420,6 +1443,31 @@
         
 
     </main>
+    <script nonce="{{ request.csp_nonce }}">
+    (function () {
+        // Bring a rejected daily log into view.
+        const problem = document.querySelector('.card .errorlist');
+        if (problem) problem.scrollIntoView({ block: 'center' });
+
+        // While a report is being written, ask now and then whether it is done.
+        const note = document.getElementById('reportPending');
+        if (!note) return;
+        let asked = 0;
+        const ask = () => fetch(note.dataset.statusUrl, { credentials: 'same-origin' })
+            .then((response) => response.json())
+            .then(({ status }) => {
+                if (status === 'pending') {
+                    if (++asked < 130) setTimeout(ask, 5000);
+                    return;
+                }
+                note.querySelectorAll('[data-when]').forEach((part) => {
+                    part.hidden = part.dataset.when !== (status === 'failed' ? 'failed' : 'ready');
+                });
+            })
+            .catch(() => {});  // signed out or offline: a reload shows where things stand
+        setTimeout(ask, 5000);
+    })();
+    </script>
     <script nonce="{{ request.csp_nonce }}">
     (function(){
         // Particle network — welcome banner signature moment
